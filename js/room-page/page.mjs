@@ -127,12 +127,14 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     refetchState: (s) => applyState(s),
     onGone: () => { location.href = h.homeHref; },
     hooks: {
-      setIdentity: (id, myPid) => h.setIdentity(id, myPid),
+      setIdentity: (id, myPid, secret) => h.setIdentity(id, myPid, secret),
       onEnterRoom: (id) => h.onEnterRoom(id),
       onEntered: (id) => h.onEntered(id),
       onRejoin: (r, room) => h.onRejoin(r, room),
       clearKeys: () => h.clearKeys(),
       clearIdentity: () => h.clearIdentity(),
+      // 凭据作废（ADR-0030）：服务端说「这个座位已经不是你的了」⇒ 页面决定去哪儿
+      onCredentialLost: () => { if (h.onCredentialLost) h.onCredentialLost(); },
       // 离开按钮的禁用/报错两页写法一模一样，就搁这儿
       onLeaveStart: () => { els.btnLeave.disabled = true; },
       onLeaveFail: (r) => { els.btnLeave.disabled = false; setStatus(r.error || '离开失败'); },
@@ -150,7 +152,7 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     api: (path, body, method) => net.api(path, body, method),
     connect: () => net.connect(),
     checkRoomGone: () => net.checkRoomGone(),
-    enterRoom: (id, myPid, state) => net.enterRoom(id, myPid, state),
+    enterRoom: (id, myPid, state, secret) => net.enterRoom(id, myPid, state, secret),
     leaveRoom: () => net.leaveRoom(),
     tryRejoin: (urlRoom) => net.tryRejoin(urlRoom),
     close: () => net.close(),

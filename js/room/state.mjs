@@ -23,6 +23,20 @@ export function nameKey(s) {
   return String(s || '').trim().normalize('NFKC').toLowerCase();
 }
 
+// 会话凭据（ADR-0030）：座位发一张通行证，客户端每个请求都带上它。
+// 服务端只认它认人，不再信客户端自报的 pid（pid 谁都能抄）。
+export function newSecret() {
+  return randomBytes(16).toString('hex');
+}
+
+// 按凭据找座位：座位的 secret 对得上就是它（找不到就是没有这个座位）
+export function seatOfSecret(room, secret) {
+  const s = String(secret || '').trim();
+  if (!s) return null;
+  for (const p of room.players.values()) if (p.secret === s) return p;
+  return null;
+}
+
 // 队伍/队员
 export function sideOf(room, id) { return room.sides[id]; }
 export function sizeOf(room, id) { return room.sides[id].members.length; }

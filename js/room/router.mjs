@@ -11,7 +11,7 @@
 // 落盘实现只有 js/room/store.mjs 的 createPersist 一个（落盘契约第 1 条）。
 //
 // 本模块顶层零副作用、零模块级可变状态：分发表在 createRouter 的闭包里建（不进模块作用域）。
-import { addLog } from './state.mjs';
+import { addLog, seatOfSecret } from './state.mjs';
 import { createLobbyActions } from './actions-lobby.mjs';
 import { createReadyActions } from './actions-ready.mjs';
 import { createPlayActions } from './actions-play.mjs';
@@ -121,38 +121,44 @@ export function createRouter(ctx) {
       // 口径与 router 的统一落盘点同形（ctx.save = 广播 + 攒脏，唯一实现 = js/room/store.mjs 的 createPersist）；
       // 不变量 4（先落盘、后响应）：落盘放在 json() 之前。
       ctx.save(room);
-      json(res, 200, { ok: true, roomId: room.id, pid: p.id, state: ctx.snapshot(room, p.id) });
+      json(res, 200, { ok: true, roomId: room.id, pid: p.id, secret: p.secret, state: ctx.snapshot(room, p.id) });
       return true;
     }
 
     const room = ctx.rooms.get(parts[2]);
     if (!room) { json(res, 404, { error: '房间不存在（可能服务重启了）' }); return true; }
     const action = parts[3] || '';
-    const pid = String(req.headers['x-player-id'] || url.searchParams.get('pid') || '');
+
+    // 认人（ADR-0030）：**凭据**才是座位的通行证，客户端自报的 pid 不再作数。
+    //   · SSE 握手只能走查询参数（EventSource 不能带自定义头），其余动作走 HTTP 头。
+    const headerSecret = String(req.headers['x-player-secret'] || '');
+    const querySecret = String(url.searchParams.get('secret') || '');
 
     if (action === 'events') {
       // SSE：状态一变就推一份快照
+      const secret = querySecret || headerSecret;
+      const seat = secret ? seatOfSecret(room, secret) : null;
+      if (!seat) { json(res, 401, { ok: false, error: '身份失效了，请重新进房间' }); return true; }
+      const pid = seat.id;
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-cache, no-transform',
         connection: 'keep-alive',
         'x-accel-buffering': 'no'
       });
-      if (pid) {
-        room.clients.set(pid, res);
-        const p = room.players.get(pid);
-        // 座位在线 = 它有一条活的 SSE 连接（ADR-0028）。
-        // 之前只在断开时置 false、连上时从来不置 true ⇒ 刷新回来的座位一直显示「离线」。
-        if (p && !p.online) { p.online = true; ctx.broadcast(room); }
-      }
+      room.clients.set(pid, res);
+      const p = room.players.get(pid);
+      // 座位在线 = 它有一条活的 SSE 连接（ADR-0028）。
+      // 之前只在断开时置 false、连上时从来不置 true ⇒ 刷新回来的座位一直显示「离线」。
+      if (p && !p.online) { p.online = true; ctx.broadcast(room); }
       res.write(`data: ${JSON.stringify(ctx.snapshot(room))}\n\n`);
       const timer = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 25000);
       req.on('close', () => {
         clearInterval(timer);
-        const p = pid ? room.players.get(pid) : null;
+        const p = room.players.get(pid);
         // 连接被换掉了（刷新页面时新连接先到了）⇒ 这条已经不是那个座位的连接了，
         // 别把座位标成离线、也别把新连接踢掉（否则刷新回来的座位会一直显示「离线」）
-        if (pid && room.clients.get(pid) === res) {
+        if (room.clients.get(pid) === res) {
           room.clients.delete(pid);
           if (p) { p.online = false; ctx.broadcast(room); }
         }
@@ -160,7 +166,18 @@ export function createRouter(ctx) {
       return true;
     }
 
-    const player = pid ? room.players.get(pid) : null;
+    const secret = headerSecret || querySecret;
+    const seat = secret ? seatOfSecret(room, secret) : null;
+    // 带了凭据就必须对得上：带错 ⇒ 这个座位已经换人了（ADR-0030）
+    if (secret && !seat) { json(res, 401, { ok: false, error: '身份失效了，请重新进房间' }); return true; }
+    // 没带凭据：只有 join（凭据的入口）与 state（进房前看一眼房间）放行
+    if (!seat && action !== 'join' && action !== 'state') {
+      json(res, 401, { ok: false, error: '身份失效了，请重新进房间' });
+      return true;
+    }
+    // 这个请求是谁：**座位真实的 pid**（客户端自报的那个不作数了 —— ADR-0030）
+    const pid = seat ? seat.id : '';
+    const player = seat;
 
     // 22 个 action 查表分发（case 体在 js/room/actions-*.mjs，键 = 原 msg.action 字面值，逐字不变）。
     const fn = ACTION_TABLE[action];

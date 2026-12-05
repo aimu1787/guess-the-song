@@ -16,7 +16,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import {
-  addLog, addChat, clampInt, clock, durationFor, isPractice, nameKey, other, randomStartSec, solversOf, segmentCount,
+  addLog, addChat, clampInt, clock, durationFor, isPractice, nameKey, newSecret, other, randomStartSec, seatOfSecret, solversOf, segmentCount,
 } from './state.mjs';
 import {
   CLAIM_MS, GUESS_MS, PLAY_GAP_MS,
@@ -49,14 +49,26 @@ export function createFlow(ctx) {
     return null;
   }
 
-  // 加入房间：名字 / 队伍 / 玩家身份 / pid 都由客户端带上来。
+  // 加入房间：名字 / 队伍 / 玩家身份 / pid / 凭据 都由客户端带上来。
   // 返回 { ok:true, player } 或 { ok:false, status, error }（拒的时候带一句人话）。
-  function join(room, { name, side, pid, clientId }) {
+  function join(room, { name, side, pid, clientId, secret }) {
     const rawName = String(name || '').trim().slice(0, 20);
     const cleanName = rawName || '匿名';
     // 单排模式没有队伍，所有人都在「所有人」这一组
     const wantSide = room.mode === 'solo' ? 'solo' : (side === 'blue' ? 'blue' : 'red');
     const cid = String(clientId || '').trim();
+    const sec = String(secret || '').trim();
+
+    // 带凭据来的（ADR-0030）：凭据就是这张座位的通行证 —— 对得上就是它。
+    // 不看 pid、不改名、不换队、**不轮换凭据**（刷新页面时凭据还在，凭据不该失效）。
+    if (sec) {
+      const seat = seatOfSecret(room, sec);
+      if (!seat) {
+        return { ok: false, status: 401, error: '身份失效了，请重新进房间' };
+      }
+      seat.online = true;
+      return { ok: true, player: seat };
+    }
 
     // 找座位：先按玩家身份找（座位跟浏览器身份走，不跟标签页走 ⇒ 换标签页不会多出一个人）
     let seat = seatOfClient(room, cid);
@@ -68,6 +80,10 @@ export function createFlow(ctx) {
     }
 
     if (seat) {
+      // 「在线」的判据是「有没有活的 SSE 连接」（ADR-0028），座位上的 online 只是先摆着。
+      // 这里按连接对一次账：只 join 不连 SSE 的请求（脚本、或者连上之前就断了）会把座位
+      // 永远标成在线 ⇒ 那样座位再也接管不了、持座的人也再也进不去（死锁在 409 上）。
+      if (seat.online && !room.clients.has(seat.id)) seat.online = false;
       // 座位在线、又不是同一个 pid 回来 ⇒ 这是这个浏览器的**另一个标签页** ⇒ 拒（ADR-0028）
       if (seat.online && pid !== seat.id) {
         return { ok: false, status: 409, error: '这个浏览器已经在房间里了' };
@@ -75,6 +91,9 @@ export function createFlow(ctx) {
       if (claimed) seat.clientId = cid;
       // 名字是座位的属性：回房**不改名、不换队**（要改走「离开房间 → 改名 → 重新进」）
       seat.online = true;
+      // 客户端**没带凭据**就坐到了这个座位上 ⇒ 换一张新凭据（ADR-0030）：
+      // 旧持有者（可能是被接管前的那个标签页）手里的那张立刻作废 ⇒ 他的动作请求会拿到 401。
+      seat.secret = newSecret();
       return { ok: true, player: seat };
     }
 
@@ -94,6 +113,7 @@ export function createFlow(ctx) {
     const p = {
       id: newPid,
       clientId: cid,
+      secret: newSecret(),   // 座位发一张通行证（ADR-0030）
       name: cleanName,
       side: wantSide,
       online: true,

@@ -1,7 +1,7 @@
 // 纠错面（ADR-0022）：报告的收件箱 + 曲库主人的处理台。
 //
 // 两条路进同一张表（js/store.mjs 的 song_corrections）：
-//   · 房间客人报（在线模式）：POST /api/corrections 带 roomId + pid —— 校验房间、相位、是不是这一首；
+//   · 房间客人报（在线模式）：POST /api/corrections 带 roomId + 凭据（x-player-secret）—— 校验房间、相位、是不是这一首；
 //   · 单机模式自己报：POST /api/corrections 带 rel（曲库内相对路径）+ x-dav-sid 头。
 //
 // 读（列表 / 处理表单）要带 DAV 会话（x-dav-sid）：只有曲库主人看得到别人报的东西。
@@ -12,6 +12,7 @@
 //   · 「这歌手动纠过，别再刮了」→ 同一张表的 applied_at（>0 就是纠过）；
 //   · 纠完之后的最终值 → 曲库的 <文件名>.json。
 import { encodeRel, basicAuth, fetchRetry } from './dav-proxy.mjs';
+import { seatOfSecret } from '../js/room/state.mjs';
 
 // 报告能指哪几项错（跟客户端弹窗里的三个复选框一一对应）
 // 时长不算一项：它是播放器的口径（这一段播多久），不是歌曲的元数据
@@ -137,7 +138,9 @@ export function createCorrectionsApi({ store, roomStore, getSession, sendSession
       // 房间客人报（在线模式）：得是这间房的人、得在副歌阶段、得是当前这一首
       const room = roomStore.getRoom(String(body.roomId));
       if (!room) { json(res, 404, { ok: false, error: '房间不存在（可能服务重启了）' }); return; }
-      const player = room.players.get(String(body.pid || ''));
+      // 房间里的人按**凭据**认（ADR-0030）：不再信客户端自报的 pid
+      const secret = String(req.headers['x-player-secret'] || body?.secret || '');
+      const player = secret ? seatOfSecret(room, secret) : null;
       if (!player) { json(res, 403, { ok: false, error: '你不在这个房间里' }); return; }
       if (room.phase !== 'chorus') { json(res, 409, { ok: false, error: '只有副歌阶段才能报错' }); return; }
       if (String(body.songKey || '') !== String(room.songKey || '')) {

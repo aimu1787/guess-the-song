@@ -38,7 +38,15 @@ function mkRes() {
 
 async function call(store, method, path, body, pid = '') {
   const res = mkRes();
-  const req = { method, headers: pid ? { 'x-player-id': pid } : {} };
+  // 凭据（ADR-0030）：服务端只认凭据认人 ⇒ 从房里那个座位上取一张带上
+  const headers = {};
+  if (pid) {
+    headers['x-player-id'] = pid;
+    const roomId = (/\/api\/room\/([^/]+)/).exec(path)?.[1];
+    const seat = roomId && store.rooms.get(roomId)?.players.get(pid);
+    if (seat?.secret) headers['x-player-secret'] = seat.secret;
+  }
+  const req = { method, headers };
   await store.handle(req, res, new URL(`http://test${path}`), body);
   return res;
 }

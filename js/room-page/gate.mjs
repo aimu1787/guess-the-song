@@ -106,7 +106,8 @@ export function createSoloGate({
     try {
       const r = await api(`/api/room/${urlRoom}/join`, { name, clientId: clientId() });
       if (!r.ok) { gateErr(r.error || '进房失败'); return; }
-      enterRoom(r.roomId || urlRoom, r.pid, r.state);
+      gateErr('');   // 进去了就把上一句报错擦掉（不然「身份失效了」会一直挂在建房页上）
+      enterRoom(r.roomId || urlRoom, r.pid, r.state, r.secret);
     } finally {
       joinBusy = false;
     }
@@ -158,7 +159,7 @@ export function createSoloGate({
     });
     els.btnCreate.disabled = false;
     if (!r.ok) { els.gateSub.textContent = oldSub; gateErr(r.error || '建房失败'); return; }
-    enterRoom(r.roomId, r.pid, r.state);
+    enterRoom(r.roomId, r.pid, r.state, r.secret);
   }
 
   // 练习模式：一个人直接开练（ADR-0015 / ADR-0023）。
@@ -191,7 +192,7 @@ export function createSoloGate({
     });
     els.btnPractice.disabled = false;
     if (!r.ok) { els.gateSub.textContent = oldSub; gateErr(r.error || '开练习失败'); return; }
-    enterRoom(r.roomId, r.pid, r.state);
+    enterRoom(r.roomId, r.pid, r.state, r.secret);
   }
 
   return { openGate, showJoinInfo, gateErr, joinExisting, createRoom, createPractice };
@@ -285,7 +286,8 @@ export function createBidGate({
     try {
       const r = await api(`/api/room/${urlRoom}/join`, { name, side, clientId: clientId() });
       if (!r.ok) { gateErr(r.error || '进房失败'); return; }
-      enterRoom(r.roomId || urlRoom, r.pid, side, r.state);
+      gateErr('');   // 进去了就把上一句报错擦掉
+      enterRoom(r.roomId || urlRoom, r.pid, side, r.state, r.secret);
     } finally {
       joinBusy = false;
     }
@@ -326,7 +328,7 @@ export function createBidGate({
     });
     els.btnCreate.disabled = false;
     if (!r.ok) { els.gateSub.textContent = oldSub; gateErr(r.error || '建房失败'); return; }
-    enterRoom(r.roomId, r.pid, pendingSide, r.state);
+    enterRoom(r.roomId, r.pid, pendingSide, r.state, r.secret);
   }
 
   function openGate() {

@@ -32,7 +32,15 @@ function mkRes() {
 
 async function call(store, method, path, body, pid = '') {
   const res = mkRes();
-  const req = { method, headers: pid ? { 'x-player-id': pid } : {} };
+  // 凭据（ADR-0030）：服务端只认凭据认人 ⇒ 从房里那个座位上取一张带上
+  const headers = {};
+  if (pid) {
+    headers['x-player-id'] = pid;
+    const roomId = (/\/api\/room\/([^/]+)/).exec(path)?.[1];
+    const seat = roomId && store.rooms.get(roomId)?.players.get(pid);
+    if (seat?.secret) headers['x-player-secret'] = seat.secret;
+  }
+  const req = { method, headers };
   await store.handle(req, res, new URL(`http://test${path}`), body);
   return res;
 }
@@ -51,6 +59,16 @@ function offline(store, roomId, pid) {
   const p = store.rooms.get(roomId).players.get(pid);
   assert.ok(p, '这个座位得在房里');
   p.online = false;
+  store.rooms.get(roomId).clients.delete(pid);
+}
+
+// 那个标签页还开着 ⇒ 它的 SSE 连接还在（房里的 clients 是 pid → SSE 响应）。
+// 「在线」的判据是**有没有连接**（ADR-0028），不是座位上那个 online 标记。
+function connect(store, roomId, pid) {
+  const room = store.rooms.get(roomId);
+  const res = mkRes();
+  room.clients.set(pid, res);
+  return res;
 }
 
 describe('GTS-46 · ADR-0028：座位跟浏览器身份走', () => {
@@ -64,15 +82,27 @@ describe('GTS-46 · ADR-0028：座位跟浏览器身份走', () => {
     assert.equal(again.body.state.playerCount, 1, '房里还是一个人，不能因为刷新多出一个同名的人');
   });
 
-  test('同一个浏览器的第二个标签页：座位还在线 ⇒ 拒（409）', async () => {
+  test('同一个浏览器的第二个标签页：座位还连着 ⇒ 拒（409）', async () => {
     const store = createRoomStore(fakeDav(), null);
-    const { roomId } = await roomOf(store);
+    const { roomId, pid } = await roomOf(store);
+    connect(store, roomId, pid);         // 第一个标签页还开着（连着 SSE）
     // 第二个标签页：sessionStorage 里没有 pid，只有同一个浏览器身份
     const second = await call(store, 'POST', `/api/room/${roomId}/join`, { name: '小明', clientId: 'c-a' });
     assert.equal(second.status, 409, '一个浏览器只能占一个座位');
     assert.match(second.body.error || '', /已经在房间里/, '要说清楚为什么进不来');
     const room = store.rooms.get(roomId);
     assert.equal(room.players.size, 1, '不能多出一个座位');
+  });
+
+  test('只进房没连上（脚本 / 连上之前就断了）：座位不算「有人」⇒ 能被接管', async () => {
+    const store = createRoomStore(fakeDav(), null);
+    const { roomId, pid } = await roomOf(store);
+    const room = store.rooms.get(roomId);
+    assert.equal(room.clients.size, 0, '这个座位没有活的连接');
+    // 没有活的连接 ⇒ 不能算「这个浏览器已经在房间里了」⇒ 否则持座的人再也进不来（死锁在 409 上）
+    const back = await call(store, 'POST', `/api/room/${roomId}/join`, { name: '小明', clientId: 'c-a' });
+    assert.equal(back.status, 200, '没有连接的座位该能被接管');
+    assert.equal(back.body.pid, pid, '接管的是原来那个座位');
   });
 
   test('座位离线了：这个浏览器回来 ⇒ 接管那个座位（不新开一个）', async () => {

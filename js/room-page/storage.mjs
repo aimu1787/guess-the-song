@@ -16,6 +16,10 @@ export const SS_SIDE = 'guess-the-song.side';
 /* 玩家身份：这个浏览器的号码（ADR-0028）。服务端凭它认「座位还是你的」。
  * 放 localStorage 而不是 sessionStorage：座位跟身份走，同一个浏览器的两个标签页是同一个人。 */
 export const LS_CLIENT_ID = 'guess-the-song.client-id';
+/* 凭据：座位发的通行证（ADR-0030）。服务端只认它认人，不再信客户端自报的 pid。
+ * 放 sessionStorage（每标签页一份）：座位被人接管时服务端换发一张，旧的立刻作废 ⇒
+ * 旧标签页手里的这张就废了（这正是「凭据跟标签页走」的意义）。 */
+export const SS_SECRET = 'guess-the-song.secret';
 /* 练习模式的新手引导看没看过（ADR-0019）：本机一个标记，看过就不再自动弹。
  * 放 localStorage（不是 sessionStorage）：换标签页、换天回来都不再弹。 */
 export const LS_GUIDE_SEEN = 'guess-the-song.practice-guide-seen';
