@@ -28,15 +28,16 @@ tags: [state-machine, snapshot, idempotency]
 | `actions-lobby.mjs` `actions-ready.mjs` `actions-play.mjs` | 三个 action 族，就地装配（`js/room/router.mjs:22-24`） |
 | `router.mjs` | `createRouter(ctx)` → `{handle}`：建房 / 查房 / SSE / 分发表 / `json` / 统一落盘 |
 | `clock.mjs` | `createClock(ctx)` → `{tick(room, now)}`：单个房间这一轮该做什么 |
+| `reap.mjs` | `createReaper(ctx)` → `{reapRoom(room, now)}`：离线太久的**座位**回收、空了的**房间**回收（ADR-0031） |
 
 **`ctx` 是唯一的跨模块注入通道**（`js/room.mjs:99` 起），成员清单固定：`rooms`、`store`、`dav`、`snapshot`、`save`、`broadcast`、`dirty`、`flush`、`restore`、`makeRoom`、`songKeyFor`、`durationFor`、`clock`、`caches`（`{chorusCache, durationCache}`）、`songs`、`flow`、`game`。**不许私自往 `ctx` 上加成员**（三个 action 族就是刻意不进 `ctx` 的：它们需要什么就从 `ctx` 里就地装配）。
-（注：`js/room.mjs:96` 的注释把成员清单指向架构 SPEC 的旧位置 —— 那已经随 2026-12 文档瘦身删除；**现行权威清单是本节**。）
+（注：`js/room.mjs:99` 的注释把成员清单指向架构 SPEC 的旧位置 —— 那已经随 2026-12 文档瘦身删除；**现行权威清单是本节**。）
 
 边界：
 
 - 不 import `server/**`；不碰 DOM / `window` / `fetch`；不直接读写文件或数据库（落盘只经注入的 `store`）。
-- 装配顺序固定：`ctx → songs → flow → game → router → clock`（`js/room.mjs:126-133`）。`clock` 只读 `ctx.flow` / `ctx.game` / `ctx.songs`，不往 `ctx` 加成员。
-- 时钟：门面每轮取一次 `Date.now()` 传进 `clock.tick(room, now)`（`js/room.mjs:138-141`）；`js/room/clock.mjs` 内部判定只用入参 `now`。其它 action 直接调 `Date.now()` —— 这一层**没有**统一时钟抽象，别擅自引入，否则测试的假时钟会失效。
+- 装配顺序固定：`ctx → songs → flow → game → router → clock → reaper`（`js/room.mjs:123-139`）。`clock` 只读 `ctx.flow` / `ctx.game` / `ctx.songs`，`reaper` 只读 `ctx`，都不往 `ctx` 加成员。
+- 时钟：门面每轮取一次 `Date.now()` 传进 `clock.tick(room, now)`（`js/room.mjs:142-155`）；`js/room/clock.mjs` 内部判定只用入参 `now`。其它 action 直接调 `Date.now()` —— 这一层**没有**统一时钟抽象，别擅自引入，否则测试的假时钟会失效。
 - 纯 helper 从 `js/room/state.mjs` 直接 import，不经 `ctx`。
 
 ## 对外接口
@@ -44,15 +45,15 @@ tags: [state-machine, snapshot, idempotency]
 门面 `js/room.mjs` 的导出面（名字逐字不变）：
 
 ```js
-export * from './room-protocol.mjs'                 // js/room.mjs:32 —— 21 个规则常量
-export function judgeGuess(guess, title, artist)    // js/room.mjs:45 —— 猜对判定（归一化 + 必须写全）
-export function createRoomStore(dav, store = null)  // js/room.mjs:64
+export * from './room-protocol.mjs'                 // js/room.mjs:35 —— 21 个规则常量
+export function judgeGuess(guess, title, artist)    // js/room.mjs:48 —— 猜对判定（归一化 + 必须写全）
+export function createRoomStore(dav, store = null)  // js/room.mjs:67
 ```
 
-`createRoomStore` 返回 9 个键（`js/room.mjs:151`）：`{ rooms, handle, tick, snapshot, judgeGuess, restore, flush, getRoom, note }`。
+`createRoomStore` 返回 9 个键（`js/room.mjs:161`）：`{ rooms, handle, tick, snapshot, judgeGuess, restore, flush, getRoom, note }`。
 
 - `handle(req, res)`：`/api/room` 族与 SSE 的入口，由 `server/rooms-http.mjs` 转进来。**建房分支**（`/api/room` 本体，`js/room/router.mjs:63`）非 POST → 405 `{"error":"只能用 POST"}`；房间级路由（`/api/room/<id>/<action>`）**不校验 method**，`GET …/state` 是既有一等用法（冷启动恢复、多个门禁脚本都这么读，别改成 POST）；房间不存在 404；未知 `action` 404；其余进 `ACTION_TABLE`。
-- `tick()`：每房间走一轮时钟；只在真的改了房间状态时落盘（门面里那一次 `ctx.save`，`js/room.mjs:140`）。
+- `tick()`：每房间走一轮时钟，再走一轮回收（ADR-0031）；只在真的改了房间状态时落盘（门面里那一次 `ctx.save`，`js/room.mjs:151`）。
 - `snapshot(room, pid)`：唯一出口，冻结面见本文件「## 不变量」第 1 条。
 - `getRoom(id)`：第 8 键（`rooms` 仍在，别删）。
 - `note(roomId, text, cls = 'ok')`：第 9 键（ADR-0022）。**系统往房间里记一行日志**（纠错通知用）：房间里加一条日志并落盘 + 广播，房间不存在 ⇒ 返回 `false`。它不是 action（纠错报告不进房间状态，加 action 会破「22 个 `msg.action` 字面值不变」那条不变量）；它是第 4 个能改房间状态的入口 ⇒ 落盘点也变成四处（见不变量 6）。
@@ -69,15 +70,15 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:64
 1. **快照字段集合冻结、唯一出口**：`snapshot(room, pid)` 是房间状态对外的唯一形状；字段只许加。字段族、防作弊规则（未揭底时 `song` 恒为 `null`）与冻结清单的维护流程见架构 SPEC「快照冻结面」一节（该节未收录在本仓）。
 2. **常量单点**：规则常量在 `js/room-protocol.mjs`，门面用 `export *` 转出；本模块不另造字面量。
 3. **一次操作至多 1 次全量快照推送**：`changed` 为真的 action 只落盘（并广播）一次。此前的「claim 之后不广播」正是这条被破的后果 —— 页面卡在 `claiming` 等一个永远不来的快照。
-4. **先落盘、后响应**：`router` 的顺序是 `const r = await fn(...)`（`js/room/router.mjs:185`）→ `if (r.changed) ctx.save(room)`（`:188`）→ 写响应 `json(res, r.status, r.body)`（`:189`）。反过来的话，客户端可能拿着「已生效」的响应去读还没落盘的状态。**建房分支同样先落盘、后响应**：`ctx.save(room)`（`js/room/router.mjs:123`）在 `json(res, 200, {…})`（`:124`）之前 —— 建房响应一返回，这个房间就已经在待落盘集合里（见不变量 12）。
+4. **先落盘、后响应**：`router` 的顺序是 `const r = await fn(...)`（`js/room/router.mjs:187`）→ `if (r.changed) ctx.save(room)`（`:190`）→ 写响应 `json(res, r.status, r.body)`（`:191`）。反过来的话，客户端可能拿着「已生效」的响应去读还没落盘的状态。**建房分支同样先落盘、后响应**：`ctx.save(room)`（`js/room/router.mjs:123`）在 `json(res, 200, {…})`（`:124`）之前 —— 建房响应一返回，这个房间就已经在待落盘集合里（见不变量 12）。
 5. **`changed` 是 path-precise 的**：它表示「这一条路径原来有没有 `save(room)`」，不是「有没有改到房间对象」。恒 `true` 会把广播与落盘翻倍（历史缺陷 D1），恒 `false` 会丢落盘。
 6. **落盘唯一实现、调用点恰好四处**：`ctx.save` 的实现只有 `js/room/store.mjs` 的 `createPersist`（`broadcast(room)` + `dirty.add(room.id)`）。`js/` 里 `ctx.save` 调用点**恰好四处**，逐个列明：
    - **建房分支**（`js/room/router.mjs:123`）：`POST /api/room` 把房间建好、房主入座之后落一次 —— 触发条件不是 `changed`，是「这间房刚出生」（见不变量 12）；
-   - **统一落盘点**：`ACTION_TABLE` 分发的 action 返回 `changed` 为真时落一次（`js/room/router.mjs:188`）；
-   - **门面 tick**（`js/room.mjs:142`）：`clock.tick(room, now)` 说这一轮确实改了房间时落一次。
-   - **系统记一行**（`js/room/router.mjs:200`，ADR-0022 新增）：`note(roomId, text, cls)` 在房间里加一条日志（纠错通知）后落一次。
+   - **统一落盘点**：`ACTION_TABLE` 分发的 action 返回 `changed` 为真时落一次（`js/room/router.mjs:190`）；
+   - **门面 tick**（`js/room.mjs:151`）：`clock.tick(room, now)` 说这一轮确实改了房间、**或回收器回收了什么**时落一次（两边合起来只落一次；房间被回收器删掉了就不落 —— 见不变量 16）。
+   - **系统记一行**（`js/room/router.mjs:202`，ADR-0022 新增）：`note(roomId, text, cls)` 在房间里加一条日志（纠错通知）后落一次。
    为什么恰好四处：能改房间状态的入口只有「建房 / action / 时钟 / 系统记一行」四个，`save` 一律收在入口层（这一支做完、结果已知之后再落），`js/room/actions-*.mjs` 与 `js/room/clock.mjs` 内部一处都不许有 —— 四处 = 四个入口，不是巧合。**再新增第五处仍需改契约**（与往 `ctx` 加成员一样，同提交改本节）：这条约束的意图是落盘点少且可枚举，每多一处就多一组「谁先谁后、会不会双写」要论证。机械核对：`grep -rn "ctx\.save(" js --include='*.mjs'` 的命中只许是上面这四行（注释与文档里出现字样不算调用点）。
-7. **`leave` 的次序**：`rooms.delete` → `dirty.delete` → `store.deleteRoom` → `save`（`js/room/flow.mjs:150-153`）。次序变了会留下幽灵房间或重复落盘。
+7. **`leave` 的次序**：`rooms.delete` → `dirty.delete` → `store.deleteRoom` → `save`（`js/room/flow.mjs:131-136` 的 `dropRoom()`）。次序变了会留下幽灵房间或重复落盘。
 8. **22 个 `msg.action` 字面值的个数不变**（见上节；C 层已批准 `team` → `side` 改名）；加 action 要同时改 `ACTION_TABLE` 与对应 action 族。
 9. **时钟分支逐字保留**：`js/room/clock.mjs` 里各阶段的条件与先后顺序不许「统一」（提前结算、晚切阶段都会改玩家可见的计时）。
 10. **`ctx` 不开放**：模块需要协作就加参数，不往 `ctx` 挂临时字段；`ctx` 成员清单变了要同提交改本节。
@@ -86,6 +87,7 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:64
 13. **猜歌时长是房间的属性、房建时定死**（ADR-0023）：房间带一个时长档位名（`room.tempo`，`short` | `mid` | `long`），题长（`room.roundMs`）与段长（`room.segmentMs`）由服务端查表得出（`js/room-protocol.mjs` 的 `SOLO_TEMPOS`），**客户端只送档位名、不送数字**（两端各留一份口径就会漂）。档位在 `makeRoom()` 里定好就**不再变** —— 进房后没有「换档位」这个动作。**练习模式不是档位**，是一个独立标记（`room.practice`）：认出「这是练习房」只有一个地方 —— `js/room/state.mjs` 的 `isPractice(room)`；别处别自己判 `room.tempo === 'practice'`（那个值已经退休了）。**练习房也是一局**：它照建房时选的那一档来（练习与普通房在时长上没差别，差别在玩法），只是没有首数上限、不计分不结算。旧落盘记录里的 `'normal'` / `'practice'` 由 `restoreTempo()` 翻译成新的档位 + 标记（老房保留原来的 60 秒）。
 14. **纠错不进房间状态**（ADR-0022）：客人报的「这首歌的歌手不对」这类内容**不落在房间对象里** —— 它进 SQLite 的 `song_corrections` 表（收件箱），房间里只留一行日志（`note()`）。理由：报告里有歌名，而猜歌阶段不揭底（不变量 1）⇒ 报告进快照就是剧透；而且房间一关报告就没了，主人得在房间里当场处理。加 action 破不变量 8，加字段破不变量 1 ⇒ 只能走独立路由（`server/SPEC.md`「纠错面」）。
 15. **认人只认凭据**（ADR-0030）：服务端**只凭凭据认人**，不再信客户端自报的 `pid` —— `pid` 谁都能抄，抄了就能替别人猜歌、提交答案、改他的队。凭据 = 座位发的一张通行证（`js/room/state.mjs` 的 `newSecret()`，16 字节随机数的十六进制），**随座位一起落盘**（服务重启后仍然有效）。**每个房间内的请求都要带它**（HTTP 头 `x-player-secret`；SSE 握手走 `?secret=`，因为 EventSource 不能带自定义头）；**带凭据但对不上 ⇒ 401**；**没带凭据、动作又不是 `join` / `state` ⇒ 401**。三个例外：`join` 是入口（凭据由它发放）、`state` 进房前要读房间信息（**不带凭据放行看公开视图；带了就必须对**）、建房 `POST /api/room`。**接管座位时换发凭据**（客户端没带凭据地进来、命中了某个座位 ⇒ 那张座位换一张新凭据，旧持有者立刻作废 ⇒ 治好「旧标签页僵尸」那个已知限制）。音频 / 封面端点不归这条管（那是 GTS-24 的整站准入）。
+16. **离线太久的座位要收回来**（ADR-0031）：房间里**没有人**的座位不能永远占着名字 —— 一张座位**30 分钟没有活连接**（判据是 `room.clients` 里有没有它的 SSE 连接，**不是**座位上那个 `online` 标记）⇒ **座位连名字一起被收回**（名字还给别人用）。断线的时刻记在座位上（`offlineSince`，由 SSE 的 close 回调写下 ⇒ 宽限从断线那一刻起算；回收器只在「从没连上过」的座位上兜底记时间）。房间里的座位全被收回 ⇒ 房间**退回大厅**（比分与抽过的歌清零、队名与曲库配置留着）；空房间**再留 12 小时**才整个删掉（内存 + 落盘 + 曲库会话）。删房后**不能再对它落盘**（会把幽灵房间写回去）⇒ 回收器用返回值区分「变了」与「没了」。这两件事在**时钟那一趟**里做（`js/room.mjs` 的 `tick()`，每 400ms 一趟）⇒ 落盘点仍是四处（不变量 6）。**被收回的座位，它的凭据跟着作废** ⇒ 那个人的下一个请求 401（ADR-0030 那条路）。
 
 ## 落盘记录键集合
 
@@ -133,10 +135,10 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:64
 `ACTION_TABLE` 的 22 个字面值是契约（见「对外接口」）；每条只写规则与错误码。
 
 - **`join`**：**凭据优先、玩家身份其次**（ADR-0030 / ADR-0028）—— 客户端进房时带两样东西：**凭据**（座位发的通行证，存在 sessionStorage，每标签页一份）与 `clientId`（浏览器级随机号，存在 localStorage，跨标签页共用）。
-  - **带了凭据**：服务端按凭据找座位 —— **找得到 ⇒ 就是这个座位**（置在线、**不改名、不换队、凭据不换发**；同一浏览器刷新页面、关掉又打开，都走这条路）；**找不到 ⇒ 401「身份失效了，请重新进房间」**（手里那张通行证过期了：比如这个座位被别人接管过、凭据已被换发）。
+  - **带了凭据**：服务端按凭据找座位 —— **找得到 ⇒ 就是这个座位**（置在线、**不改名、不换队、凭据不换发**；同一浏览器刷新页面、关掉又打开，都走这条路）；**找不到 ⇒ 401「身份失效了，请重新进房间」**（手里那张通行证过期了：比如这个座位被别人接管过、凭据已被换发；或者这个座位已经被回收掉了 —— 不变量 16）。
   - **没带凭据**：按 `clientId` 找座位。找到座位时：**座位还连着（还有活的 SSE 连接）、又不是同一个 pid 回来 ⇒ 409「这个浏览器已经在房间里了」**（同一个浏览器的第二个标签页）；**座位没连接了 ⇒ 接管那个座位**（**接管时换发一张新凭据**，旧持有者立刻作废 ⇒ 旧标签页变僵尸这件事到此为止）；**同一个 pid 回来（刷新页面）⇒ 放行**。**「有没有人」看连接，不看座位上那个 online 标记**（ADR-0028）—— 进房时先按连接对一次账（`js/room/flow.mjs` 的 join：标记是「在线」却没有活的连接 ⇒ 当它是离线）⇒ 只进房没连上（脚本、或连上之前就断了）的座位不会被永远卡成「有人」，持座的人也回得来。**回房不改名、不换队**（名字是座位的属性；要改走「离开房间 → 改名 → 重新进」）。找不到座位才新开一个：先过**练习房只容一个人**（ADR-0015，房里已经有人时 400「这是练习房，已经有人在练了」；自己回来走上面那条「认座位」的路，不受这条限制 —— 老代码把房主自己挡在门外），再过**名字唯一**（ADR-0029：重名 ⇒ 409「「X」这个名字被占了，换一个吧」；比较口径 trim → NFKC → 忽略大小写，单点实现是 `js/room/state.mjs` 的 `nameKey()`；**离线的人也算占名**）。
   - **响应必须带 `roomId` 与 `secret`**（漏了 `roomId` 客户端会去开 `/api/room/undefined/events` → 404 → 立刻断开且看不出原因；漏了 `secret` 客户端下一条请求就 401）。**座位在不在**看 SSE 连接：连接建起来时置在线、连接断了才置离线（`js/room/router.mjs` 的 `events` 分支）；**进房时那个标记只是先摆着**（建房时人还没连上，练习模式要靠它开赛）⇒ 拿它做判断前先按连接对一次账。
-- **`leave`**：清 `ready` / `loaded` / `claimTurnId`；**房主走了把 `room.ownerId` 交给还在房间里的第一个人**（日志「X 成了新房主」）；一个人不剩就 `rooms.delete(room.id)` 并丢掉这个房间的 WebDAV 会话。页面侧**先弹确认框**（用户点「取消」就不走这一步），确认后清 `sessionStorage` 里的房间号与身份并回建房页。
+- **`leave`**：清 `ready` / `loaded` / `claimTurnId`；**房主走了把 `room.ownerId` 交给还在房间里的第一个人**（日志「X 成了新房主」）；一个人不剩就 `rooms.delete(room.id)` 并丢掉这个房间的 WebDAV 会话。页面侧**先弹确认框**（用户点「取消」就不走这一步），确认后清 `sessionStorage` 里的房间号与身份并回建房页。**超时回收走的不是这条路**（不变量 16）：回收器调 `leave(room, pid, {reaped: true})` ⇒ 日志写「X 掉线太久，座位收回了」，而且**不删房间**（空房间先退回大厅、留 12 小时）。
 - **`side`**：进队 / 换队。**第一个进队的人是队长**；队长可改本队队名，队长离开后后面的人依次接任。点队伍按钮**只高亮、不 join**（以前点队伍就进房、再点「加入房间」又 join 一次 → 同名两个身份），真正进房是 `join`。
 - **`rename`**：改队名，改完双方都看到新名字；**输入框正在编辑时不能被状态推送覆盖**（否则改名永远发不出去）。
 - **`start`**：`startGame()` 有进门同步落锁（`js/room/game.mjs:17` 闸门 / `:18` 落锁 / `:64` finally 解锁），第二个并发 `start` 拿到「正在开局，等一下就好」。

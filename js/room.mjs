@@ -26,6 +26,8 @@ import { createGame } from './room/game.mjs';
 import { createRouter } from './room/router.mjs';
 // 3d：时钟族（单个房间这一轮该做什么）搬到了 js/room/clock.mjs。
 import { createClock } from './room/clock.mjs';
+// 3e：回收族（离线太久的座位、没人了的房间）搬到了 js/room/reap.mjs —— ADR-0031。
+import { createReaper } from './room/reap.mjs';
 
 // 规则常量（时长、人数、上限）单点定义在 js/room-protocol.mjs：浏览器端多人页面也 import 同一份，
 // 服务端从这里原样转出，导出的名字与值跟以前逐字一致。
@@ -133,13 +135,20 @@ export function createRoomStore(dav, store = null) {
   // 3d：时钟族（单个房间这一轮该做什么）搬到了 js/room/clock.mjs。
   // clock 只读 ctx.flow / ctx.game / ctx.songs（不往 ctx 加成员），装配放在 router 之后。
   const { tick: clockTick } = createClock(ctx);
+  // 回收族（ADR-0031）：离线太久的座位、空了的房间。只读 ctx，不往 ctx 加成员。
+  const reaper = createReaper(ctx);
   // 每 400ms 看一次各房间的倒计时 —— 3d：门面只剩薄包装（一轮取一次 now，按房间问一次 clock，改了才落盘）；
   // 7 个时钟分支在 js/room/clock.mjs 里（判定条件与先后顺序逐字不变），落盘点仍留在门面。
   async function tick() {
     const now = Date.now();
     for (const room of rooms.values()) {
       const changed = await clockTick(room, now);
-      if (changed) ctx.save(room);
+      // 回收（ADR-0031）：时钟管「这一轮该做什么」，回收管「谁还在房间里」。
+      // 两边的「变了」合起来落一次盘（落盘点还是四处，见 SPEC 不变量 6）；
+      // 房间被回收器删掉了（'deleted'）⇒ 它已经不在房间里了，不能再对它落盘（会把幽灵房间写回去）。
+      const reaped = reaper.reapRoom(room, now);
+      if (reaped === 'deleted') continue;
+      if (changed || reaped === 'changed') ctx.save(room);
     }
   }
 

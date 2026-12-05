@@ -246,6 +246,7 @@ export function makeRoom(opts = {}) {
     id,
     createdAt: Date.now(),
     ownerId: '',            // 房主的 pid（建房的人）——歌曲数、每首播放时长只有他能定
+    emptySince: 0,          // 房间从什么时候起空着的（0 = 还有人）；空够 12 小时就删掉（ADR-0031）
     mode,                  // bid（拍卖）| solo（单排）
     tempo,                 // 猜歌时长档位：short | mid | long —— 建房时定死
     practice,               // 练习模式标记（ADR-0023）：一个人、不计分不结算、没有首数上限

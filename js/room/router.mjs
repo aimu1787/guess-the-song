@@ -151,6 +151,8 @@ export function createRouter(ctx) {
       // 座位在线 = 它有一条活的 SSE 连接（ADR-0028）。
       // 之前只在断开时置 false、连上时从来不置 true ⇒ 刷新回来的座位一直显示「离线」。
       if (p && !p.online) { p.online = true; ctx.broadcast(room); }
+      // 连上了 ⇒ 断线计时归零（ADR-0031：断线够久，座位连名字一起回收）
+      if (p) p.offlineSince = 0;
       res.write(`data: ${JSON.stringify(ctx.snapshot(room))}\n\n`);
       const timer = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 25000);
       req.on('close', () => {
@@ -160,7 +162,7 @@ export function createRouter(ctx) {
         // 别把座位标成离线、也别把新连接踢掉（否则刷新回来的座位会一直显示「离线」）
         if (room.clients.get(pid) === res) {
           room.clients.delete(pid);
-          if (p) { p.online = false; ctx.broadcast(room); }
+          if (p) { p.online = false; p.offlineSince = Date.now(); ctx.broadcast(room); }
         }
       });
       return true;

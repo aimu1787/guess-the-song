@@ -20,6 +20,7 @@
  * @property {'red'|'blue'|'solo'} side
  * @property {boolean} online
  * @property {number} joinedAt        进房时刻（服务器时钟，毫秒）
+ * @property {number} offlineSince    从什么时候起没有活连接了（0 = 现在还连着）；超时就被回收（ADR-0031）
  */
 /**
  * 一个房间的全部状态（makeRoom() 建出来的那个对象）。
@@ -42,6 +43,7 @@
  * @property {{status: string, count: number, error: string, at: number}} davState
  * @property {Object|null} davCfg
  * 其余字段（标量 / Map / Set）：ownerId / mode / totalSongs / soloDur / phase / startLock /
+ *   emptySince（房间从什么时候起空着的；0 = 还有人）/
  *   playerScores / playerTimes / solvedCount / nowPoints / rematch / songIndex / songId / songKey / songs / songTitle /
  *   songArtist / songDuration / chorusAt / chorusBySong / usedSongs / round / bidTurn /
  *   bidDeadline / countdownUntil / nextSongAt / nextSongId / nextSongDuration / nextLoaded /

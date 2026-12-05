@@ -49,6 +49,14 @@ export function createFlow(ctx) {
     return null;
   }
 
+  // 房里还没有房主（空房间退回大厅之后，ADR-0031）⇒ 第一个进来的人当房主。
+  // 房主管的是「这一局怎么开」（首数、单排时长那些），没人管的话新来的人进的是个不能开的房间。
+  function claimOwner(room, p) {
+    if (room.ownerId) return;
+    room.ownerId = p.id;
+    addLog(room, `${p.name} 成了新房主`);
+  }
+
   // 加入房间：名字 / 队伍 / 玩家身份 / pid / 凭据 都由客户端带上来。
   // 返回 { ok:true, player } 或 { ok:false, status, error }（拒的时候带一句人话）。
   function join(room, { name, side, pid, clientId, secret }) {
@@ -67,6 +75,7 @@ export function createFlow(ctx) {
         return { ok: false, status: 401, error: '身份失效了，请重新进房间' };
       }
       seat.online = true;
+      claimOwner(room, seat);
       return { ok: true, player: seat };
     }
 
@@ -94,6 +103,7 @@ export function createFlow(ctx) {
       // 客户端**没带凭据**就坐到了这个座位上 ⇒ 换一张新凭据（ADR-0030）：
       // 旧持有者（可能是被接管前的那个标签页）手里的那张立刻作废 ⇒ 他的动作请求会拿到 401。
       seat.secret = newSecret();
+      claimOwner(room, seat);
       return { ok: true, player: seat };
     }
 
@@ -117,16 +127,29 @@ export function createFlow(ctx) {
       name: cleanName,
       side: wantSide,
       online: true,
-      joinedAt: Date.now()
+      joinedAt: Date.now(),
+      offlineSince: 0,   // 现在还连着（没有连接了才开始计时，ADR-0031）
     };
     room.players.set(p.id, p);
     room.sides[p.side].members.push(p.id);
     addLog(room, `${p.name} 加入了${room.sides[p.side].name}`, 'join', p.id);
+    claimOwner(room, p);
     return { ok: true, player: p };
   }
 
+  // 房间没人了 ⇒ 把它从内存里摘掉（连带曲库会话和落盘记录）。
+  // 次序是冻结面（SPEC 不变量 7）：rooms.delete → dirty.delete → store.deleteRoom。
+  function dropRoom(room) {
+    ctx.rooms.delete(room.id);
+    if (room.sid && typeof ctx.dav.dropSession === 'function') { try { ctx.dav.dropSession(room.sid); } catch {} }
+    ctx.dirty.delete(room.id);
+    if (ctx.store) { try { ctx.store.deleteRoom(room.id); } catch { /* 下次清理 */ } }
+  }
+
   // 3c-4：返回 changed —— true = 这一支原来会落盘，false = 不会。
-  function leave(room, pid) {
+  // opts.reaped：这张座位是**超时回收**的（ADR-0031），不是人自己点了离开 ——
+  //   日志换个说法，而且**不删房间**：空房间由回收器管（先退回大厅，再留 12 小时）。
+  function leave(room, pid, opts = {}) {
     const p = room.players.get(pid);
     if (!p) return { changed: false };
     room.players.delete(pid);
@@ -138,7 +161,9 @@ export function createFlow(ctx) {
     const res = room.clients.get(pid);
     if (res) { try { res.end(); } catch {} }
     room.clients.delete(pid);
-    addLog(room, room.mode === 'solo' ? `${p.name} 离开了房间` : `${p.name} 离开了${room.sides[p.side].name}`, 'leave', p.id);
+    addLog(room, opts.reaped
+      ? `${p.name} 掉线太久，座位收回了`
+      : (room.mode === 'solo' ? `${p.name} 离开了房间` : `${p.name} 离开了${room.sides[p.side].name}`), 'leave', p.id);
     // 队长走了就顺位接班：队长就是队里第一个人，剩下的自动顶上
     if (room.phase !== 'lobby' && room.sides[p.side].members.length === 0 && room.activeSide === p.side) {
       room.activeSide = other(p.side);
@@ -150,11 +175,9 @@ export function createFlow(ctx) {
       if (next) addLog(room, `${next.name} 成了新房主`);
     }
     // 人都走了：把房间从内存里摘掉（副歌缓存留着，同一首歌下次还能用）
-    if (!room.players.size) {
-      ctx.rooms.delete(room.id);
-      if (room.sid && typeof ctx.dav.dropSession === 'function') { try { ctx.dav.dropSession(room.sid); } catch {} }
-      ctx.dirty.delete(room.id);
-      if (ctx.store) { try { ctx.store.deleteRoom(room.id); } catch { /* 下次清理 */ } }
+    // 超时回收的座位不走到这一步：空房间先退回大厅、留 12 小时（ADR-0031）。
+    if (!room.players.size && !opts.reaped) {
+      dropRoom(room);
       // 3c-4：原来这里会落盘（广播 + dirty.add）；现在由 router 统一落盘 ——
       // 次序不变：rooms.delete → dirty.delete → store.deleteRoom → 落盘（落盘契约第 7 条）
       return { changed: true };      // 3c-4：这一支原来会落盘 → changed = true
@@ -374,7 +397,7 @@ export function createFlow(ctx) {
   }
 
   return {
-    join, leave, prepareSoloSegments, beginSoloGuessing, nextSoloSegment, resegmentSolo,
+    join, leave, dropRoom, prepareSoloSegments, beginSoloGuessing, nextSoloSegment, resegmentSolo,
     placeBid, setClaimTurn, award, beginGuessing, toChorus,
   };
 }
