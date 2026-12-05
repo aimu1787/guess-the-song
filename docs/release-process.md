@@ -25,13 +25,24 @@ npm run release:notes            # 默认最新一版
 npm run release:notes -- 0.1.1   # 指定版本
 ```
 
-做完这几步，仓库里就有一个可以发出去的版本了。剩下三步是**人做**的（本地没配 SSH key，脚本也替不了人点 GitHub）：
+做完这几步，仓库里就有一个可以发出去的版本了。剩下几步是**人做**的（脚本也替不了人点 GitHub）：
 
 ```bash
-git tag -a v0.1.1 -m "v0.1.1"
-git push origin main --tags
-# 然后在 GitHub 上建 release：标题 v0.1.1，正文用 docs/releases/v0.1.1.md 的内容
+# 1. 先把版本推上去。main 在远端受保护：不能直接推，只能走 PR。
+git switch dev
+git push origin dev
+#    然后在 GitHub 上开 PR：base = main，compare = dev；等 CI（job `check`）绿了再合
+#    （合入方式用 rebase 或 squash，不留 merge commit —— main 上开了线性历史）
+
+# 2. 合进 main 之后再打 tag、推 tag
+git fetch origin
+git tag -a v0.1.1 -m "v0.1.1" <main 的那个提交>
+git push origin v0.1.1
+
+# 3. 在 GitHub 上建 release：标题 v0.1.1，正文用 docs/releases/v0.1.1.md 的内容
 ```
+
+分支规矩：`dev` 是开发分支（日常改动都提交在这儿），`main` 是发布分支（受保护：任何人都不能直接推、不许 force push、不许删分支，包括管理员自己）。
 
 ## 二、版本号怎么写
 
