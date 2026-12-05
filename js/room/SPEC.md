@@ -69,15 +69,15 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:64
 1. **快照字段集合冻结、唯一出口**：`snapshot(room, pid)` 是房间状态对外的唯一形状；字段只许加。字段族、防作弊规则（未揭底时 `song` 恒为 `null`）与冻结清单的维护流程见架构 SPEC「快照冻结面」一节（该节未收录在本仓）。
 2. **常量单点**：规则常量在 `js/room-protocol.mjs`，门面用 `export *` 转出；本模块不另造字面量。
 3. **一次操作至多 1 次全量快照推送**：`changed` 为真的 action 只落盘（并广播）一次。此前的「claim 之后不广播」正是这条被破的后果 —— 页面卡在 `claiming` 等一个永远不来的快照。
-4. **先落盘、后响应**：`router` 的顺序是 `const r = await fn(...)`（`js/room/router.mjs:140`）→ `if (r.changed) ctx.save(room)`（`:143`）→ 写响应 `json(res, r.status, r.body)`（`:144`）。反过来的话，客户端可能拿着「已生效」的响应去读还没落盘的状态。**建房分支同样先落盘、后响应**：`ctx.save(room)`（`js/room/router.mjs:105`）在 `json(res, 200, {…})`（`:106`）之前 —— 建房响应一返回，这个房间就已经在待落盘集合里（见不变量 12）。
+4. **先落盘、后响应**：`router` 的顺序是 `const r = await fn(...)`（`js/room/router.mjs:168`）→ `if (r.changed) ctx.save(room)`（`:171`）→ 写响应 `json(res, r.status, r.body)`（`:172`）。反过来的话，客户端可能拿着「已生效」的响应去读还没落盘的状态。**建房分支同样先落盘、后响应**：`ctx.save(room)`（`js/room/router.mjs:123`）在 `json(res, 200, {…})`（`:124`）之前 —— 建房响应一返回，这个房间就已经在待落盘集合里（见不变量 12）。
 5. **`changed` 是 path-precise 的**：它表示「这一条路径原来有没有 `save(room)`」，不是「有没有改到房间对象」。恒 `true` 会把广播与落盘翻倍（历史缺陷 D1），恒 `false` 会丢落盘。
 6. **落盘唯一实现、调用点恰好四处**：`ctx.save` 的实现只有 `js/room/store.mjs` 的 `createPersist`（`broadcast(room)` + `dirty.add(room.id)`）。`js/` 里 `ctx.save` 调用点**恰好四处**，逐个列明：
-   - **建房分支**（`js/room/router.mjs:115`）：`POST /api/room` 把房间建好、房主入座之后落一次 —— 触发条件不是 `changed`，是「这间房刚出生」（见不变量 12）；
-   - **统一落盘点**：`ACTION_TABLE` 分发的 action 返回 `changed` 为真时落一次（`js/room/router.mjs:153`）；
+   - **建房分支**（`js/room/router.mjs:123`）：`POST /api/room` 把房间建好、房主入座之后落一次 —— 触发条件不是 `changed`，是「这间房刚出生」（见不变量 12）；
+   - **统一落盘点**：`ACTION_TABLE` 分发的 action 返回 `changed` 为真时落一次（`js/room/router.mjs:171`）；
    - **门面 tick**（`js/room.mjs:142`）：`clock.tick(room, now)` 说这一轮确实改了房间时落一次。
-   - **系统记一行**（`js/room/router.mjs:165`，ADR-0022 新增）：`note(roomId, text, cls)` 在房间里加一条日志（纠错通知）后落一次。
+   - **系统记一行**（`js/room/router.mjs:179`，ADR-0022 新增）：`note(roomId, text, cls)` 在房间里加一条日志（纠错通知）后落一次。
    为什么恰好四处：能改房间状态的入口只有「建房 / action / 时钟 / 系统记一行」四个，`save` 一律收在入口层（这一支做完、结果已知之后再落），`js/room/actions-*.mjs` 与 `js/room/clock.mjs` 内部一处都不许有 —— 四处 = 四个入口，不是巧合。**再新增第五处仍需改契约**（与往 `ctx` 加成员一样，同提交改本节）：这条约束的意图是落盘点少且可枚举，每多一处就多一组「谁先谁后、会不会双写」要论证。机械核对：`grep -rn "ctx\.save(" js --include='*.mjs'` 的命中只许是上面这四行（注释与文档里出现字样不算调用点）。
-7. **`leave` 的次序**：`rooms.delete` → `dirty.delete` → `store.deleteRoom` → `save`（`js/room/flow.mjs:88-93`）。次序变了会留下幽灵房间或重复落盘。
+7. **`leave` 的次序**：`rooms.delete` → `dirty.delete` → `store.deleteRoom` → `save`（`js/room/flow.mjs:134-137`）。次序变了会留下幽灵房间或重复落盘。
 8. **22 个 `msg.action` 字面值的个数不变**（见上节；C 层已批准 `team` → `side` 改名）；加 action 要同时改 `ACTION_TABLE` 与对应 action 族。
 9. **时钟分支逐字保留**：`js/room/clock.mjs` 里各阶段的条件与先后顺序不许「统一」（提前结算、晚切阶段都会改玩家可见的计时）。
 10. **`ctx` 不开放**：模块需要协作就加参数，不往 `ctx` 挂临时字段；`ctx` 成员清单变了要同提交改本节。
@@ -99,6 +99,8 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:64
   `practice`：练习模式标记（true / false，ADR-0023）—— 练习房是「一个人、直接开赛、不计分不结算、没有首数上限」，跟时长档位是两回事；它必须落盘，否则重启后老练习房会变成普通房。
 
   `playerTimes`：pid → **总用时**（这个玩家整局里答对那几回的**猜对用时**之和，毫秒）。跟 `playerScores` 一起存 —— 同分时排先后靠它（ADR-0014）；不存的话服务重启后同分的人先后会变。
+
+  `players`：房里的人，每个一条 —— `id`（座位号）/ `name`（玩家名）/ `side`（队伍）/ `clientId`（**玩家身份**：这个浏览器的号码，ADR-0028）。`clientId` 必须存：服务重启后座位还得认得「是哪个浏览器的人」，否则那个座位下次进来会被当成陌生人另开一个。旧记录里没有这个字段 ⇒ 空字符串（那个座位下次进房时会被 pid 认领一次，认领之后就正常了）。
 
 ## 阶段与时钟
 
@@ -129,7 +131,7 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:64
 
 `ACTION_TABLE` 的 22 个字面值是契约（见「对外接口」）；每条只写规则与错误码。
 
-- **`join`**：按 `pid` 认人 —— **已经在这个房间里的人刷新页面自动回原房间**，不再问名字、不重复入队，服务端只更新在线状态，**不占第二个位置、不换队、不被别的标签页覆盖**。身份存 sessionStorage（每标签页一份），不能用 localStorage（那是全浏览器共享的）。**响应必须带 `roomId`**（漏了客户端会去开 `/api/room/undefined/events` → 404 → 立刻断开且看不出原因）。**练习房只容一个人**（ADR-0015）：房里已经有人时 `join` 返回 400「这是练习房，已经有人在练了」（对方留在建房页；刷新页面回来走的是 rejoin，不受这条限制）。
+- **`join`**：按**玩家身份**认人（ADR-0028）—— 客户端每次进房都带 `clientId`（浏览器级随机号，存在 localStorage，跨标签页共用），服务端凭它找座位。找到座位时：**座位还在线、又不是同一个 pid 回来 ⇒ 409「这个浏览器已经在房间里了」**（同一个浏览器的第二个标签页）；**座位离线 ⇒ 接管那个座位**；**同一个 pid 回来（刷新页面）⇒ 放行**。**回房不改名、不换队**（名字是座位的属性；要改走「离开房间 → 改名 → 重新进」）。找不到座位才新开一个：先过**练习房只容一个人**（ADR-0015，房里已经有人时 400「这是练习房，已经有人在练了」；自己回来走上面那条「认座位」的路，不受这条限制 —— 老代码把房主自己挡在门外），再过**名字唯一**（ADR-0029：重名 ⇒ 409「「X」这个名字被占了，换一个吧」；比较口径 trim → NFKC → 忽略大小写，单点实现是 `js/room/state.mjs` 的 `nameKey()`；**离线的人也算占名**）。**座位在不在**看 SSE 连接：连接建起来时置在线、连接断了才置离线（`js/room/router.mjs` 的 `events` 分支）。**响应必须带 `roomId`**（漏了客户端会去开 `/api/room/undefined/events` → 404 → 立刻断开且看不出原因）。
 - **`leave`**：清 `ready` / `loaded` / `claimTurnId`；**房主走了把 `room.ownerId` 交给还在房间里的第一个人**（日志「X 成了新房主」）；一个人不剩就 `rooms.delete(room.id)` 并丢掉这个房间的 WebDAV 会话。页面侧**先弹确认框**（用户点「取消」就不走这一步），确认后清 `sessionStorage` 里的房间号与身份并回建房页。
 - **`side`**：进队 / 换队。**第一个进队的人是队长**；队长可改本队队名，队长离开后后面的人依次接任。点队伍按钮**只高亮、不 join**（以前点队伍就进房、再点「加入房间」又 join 一次 → 同名两个身份），真正进房是 `join`。
 - **`rename`**：改队名，改完双方都看到新名字；**输入框正在编辑时不能被状态推送覆盖**（否则改名永远发不出去）。

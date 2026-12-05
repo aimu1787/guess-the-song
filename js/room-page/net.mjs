@@ -7,7 +7,7 @@
  * 阶段 1 在 js/room-page/ 里踩过模块级游标的坑（跨文档串状态），这里不再犯。
  * 页面上的 `roomId` / `pid` 由页面自己拿着，服务层每次现问现要（getPid / getRoomId）。
  */
-import { ssGet, SS_ROOM, SS_PID } from './storage.mjs';
+import { ssGet, SS_ROOM, SS_PID, clientId } from './storage.mjs';
 
 export function createNet({ getPid, getRoomId, onStatus, refetchState, onGone, hooks = {} } = {}) {
   const h = hooks;
@@ -90,7 +90,8 @@ export function createNet({ getPid, getRoomId, onStatus, refetchState, onGone, h
     if (!room || !savedPid) return false;
     if (urlRoom && urlRoom !== room) return false;      // 明确进了别的房间 → 走正常加入流程
     // 不传 side 和 name：刷新页面不应该把人换到别的队去，也不该把名字改成别的标签页的名字
-    const r = await api(`/api/room/${room}/join`, { pid: savedPid });
+    // 带 playerId（浏览器身份）：座位跟身份走（ADR-0028）—— 服务器凭它认出「还是你」
+    const r = await api(`/api/room/${room}/join`, { pid: savedPid, clientId: clientId() });
     if (!r.ok || !r.pid) { h.clearKeys(); return false; }
     h.onRejoin(r, room);
     return true;

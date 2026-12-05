@@ -96,7 +96,15 @@ export function createRouter(ctx) {
       room.library = probe.files;
       room.davState = { status: probe.status, count: probe.count, error: probe.error, at: probe.at };
       addLog(room, `曲库连上了，一共 ${probe.count} 首`);
-      const p = ctx.flow.join(room, { name, side: body?.side });
+      const r = ctx.flow.join(room, { name, side: body?.side, clientId: body?.clientId });
+      if (!r.ok) {
+        // 进不去就把刚建的房子拆掉：不能留一个没人住的空房在那儿占着房号
+        ctx.rooms.delete(room.id);
+        if (room.sid && typeof ctx.dav.dropSession === 'function') { try { await ctx.dav.dropSession(room.sid); } catch {} }
+        json(res, r.status || 400, { ok: false, error: r.error });
+        return true;
+      }
+      const p = r.player;
       room.ownerId = p.id;    // 建房的人就是房主
       // 建房的人默认就是「已准备」：别人一进来点准备就能开，不用房主再点一下
       room.ready.add(p.id);
@@ -130,14 +138,24 @@ export function createRouter(ctx) {
         connection: 'keep-alive',
         'x-accel-buffering': 'no'
       });
-      if (pid) room.clients.set(pid, res);
+      if (pid) {
+        room.clients.set(pid, res);
+        const p = room.players.get(pid);
+        // 座位在线 = 它有一条活的 SSE 连接（ADR-0028）。
+        // 之前只在断开时置 false、连上时从来不置 true ⇒ 刷新回来的座位一直显示「离线」。
+        if (p && !p.online) { p.online = true; ctx.broadcast(room); }
+      }
       res.write(`data: ${JSON.stringify(ctx.snapshot(room))}\n\n`);
       const timer = setInterval(() => { try { res.write(': ping\n\n'); } catch {} }, 25000);
       req.on('close', () => {
         clearInterval(timer);
-        if (pid && room.clients.get(pid) === res) room.clients.delete(pid);
         const p = pid ? room.players.get(pid) : null;
-        if (p) { p.online = false; ctx.broadcast(room); }
+        // 连接被换掉了（刷新页面时新连接先到了）⇒ 这条已经不是那个座位的连接了，
+        // 别把座位标成离线、也别把新连接踢掉（否则刷新回来的座位会一直显示「离线」）
+        if (pid && room.clients.get(pid) === res) {
+          room.clients.delete(pid);
+          if (p) { p.online = false; ctx.broadcast(room); }
+        }
       });
       return true;
     }

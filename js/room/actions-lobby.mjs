@@ -20,17 +20,19 @@ export function createLobbyActions(ctx) {
   return { join, leave, side, rename, start, check, bid, duration, durationSolo };
 }
 
-// 加入房间：名字 / 队伍 / pid 都由客户端带上来（建房流程之外的加入）。
+// 加入房间：名字 / 队伍 / 玩家身份 / pid 都由客户端带上来。
+// 三道关都在服务端（ADR-0028 / ADR-0029）：
+//   ① 这个浏览器在这个房间里已经有座位了（在线 ⇒ 是另一个标签页；离线 ⇒ 接管这个座位）
+//   ② 练习房只容一个人（ADR-0015）
+//   ③ 名字不能重
+// 客户端不预检房间名单（它压根不知道房里都有谁）⇒ 拒的时候服务端给什么文案，页面就显示什么。
 async function join(ctx, room, msg) {
-  const { pid, body } = msg;
-  // 练习模式只容一个人（ADR-0015）：别人拿链接进来就拒，他留在建房页。
-  // 自己刷新页面回来走的是 rejoin（不是这个 action），不受这条限制。
-  if (room.practice && room.players.size > 0) {
-    return { status: 400, body: { ok: false, error: '这是练习房，已经有人在练了' }, changed: false };
-  }
-  const p = ctx.flow.join(room, { name: body?.name, side: body?.side, pid: body?.pid });
+  const { body } = msg;
+  const r = ctx.flow.join(room, { name: body?.name, side: body?.side, pid: body?.pid, clientId: body?.clientId });
+  if (!r.ok) return { status: r.status || 400, body: { ok: false, error: r.error }, changed: false };
+  const p = r.player;
   // 3c-4：原来这里会落盘 → 收敛后由 router 统一落盘
-  return { status: 200, body: { ok: true, roomId: room.id, pid: p.id, state: ctx.snapshot(room, pid) }, changed: true };
+  return { status: 200, body: { ok: true, roomId: room.id, pid: p.id, state: ctx.snapshot(room, p.id) }, changed: true };
 }
 
 // 离开房间（人走光了房间就没了，域函数内部自己会落盘）。

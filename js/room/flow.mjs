@@ -16,7 +16,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import {
-  addLog, addChat, clampInt, clock, durationFor, isPractice, other, randomStartSec, solversOf, segmentCount,
+  addLog, addChat, clampInt, clock, durationFor, isPractice, nameKey, other, randomStartSec, solversOf, segmentCount,
 } from './state.mjs';
 import {
   CLAIM_MS, GUESS_MS, PLAY_GAP_MS,
@@ -29,28 +29,71 @@ import { nowPointsOf } from '../score-ladder.mjs';
 // 这里只 import 使用，**不再 re-export**（flow.mjs 的导出面少 1 个）。
 
 export function createFlow(ctx) {
-  function join(room, { name, side, pid }) {
+  // 座位是「谁」：一个浏览器（玩家身份）在一个房间里只有一个座位（ADR-0028）。
+  // 座位按**玩家身份**找，不按 pid 找 —— pid 只是座位的一次性句柄，客户端可以随便送。
+  function seatOfClient(room, clientId) {
+    const cid = String(clientId || '').trim();
+    if (!cid) return null;
+    for (const p of room.players.values()) if (p.clientId === cid) return p;
+    return null;
+  }
+
+  // 名字撞了没有（ADR-0029）：离线的人也算 —— 名字是座位的属性，人走了座位才没。
+  function seatOfName(room, name, exceptId = '') {
+    const key = nameKey(name);
+    if (!key) return null;
+    for (const p of room.players.values()) {
+      if (exceptId && p.id === exceptId) continue;
+      if (nameKey(p.name) === key) return p;
+    }
+    return null;
+  }
+
+  // 加入房间：名字 / 队伍 / 玩家身份 / pid 都由客户端带上来。
+  // 返回 { ok:true, player } 或 { ok:false, status, error }（拒的时候带一句人话）。
+  function join(room, { name, side, pid, clientId }) {
     const rawName = String(name || '').trim().slice(0, 20);
     const cleanName = rawName || '匿名';
     // 单排模式没有队伍，所有人都在「所有人」这一组
     const wantSide = room.mode === 'solo' ? 'solo' : (side === 'blue' ? 'blue' : 'red');
-    // 同一个玩家又来了（刷新页面、重开标签页）：沿用原来的身份，不重复占位
-    if (pid && room.players.has(pid)) {
-      const old = room.players.get(pid);
-      if (rawName) old.name = rawName;   // 没给名字就保留原来的（刷新页面不该把名字弄丢）
-      // 没明确说换队就留在原来的队（刷新页面不应该把人换走）
-      if (side && old.side !== wantSide) {
-        room.sides[old.side].members = room.sides[old.side].members.filter((x) => x !== pid);
-        old.side = wantSide;
-        room.sides[wantSide].members.push(pid);
-        addLog(room, `${old.name} 换到了${room.sides[wantSide].name}`);
-      }
-      old.online = true;
-      return old;
+    const cid = String(clientId || '').trim();
+
+    // 找座位：先按玩家身份找（座位跟浏览器身份走，不跟标签页走 ⇒ 换标签页不会多出一个人）
+    let seat = seatOfClient(room, cid);
+    let claimed = false;   // 升级前的旧座位（没有玩家身份）被 pid 认领了
+    if (!seat && pid && room.players.has(pid)) {
+      const cand = room.players.get(pid);
+      // 旧座位没有玩家身份：第一次回来时用 pid 认领一次（之后就走身份那条路了）
+      if (!cand.clientId) { seat = cand; claimed = true; }
     }
+
+    if (seat) {
+      // 座位在线、又不是同一个 pid 回来 ⇒ 这是这个浏览器的**另一个标签页** ⇒ 拒（ADR-0028）
+      if (seat.online && pid !== seat.id) {
+        return { ok: false, status: 409, error: '这个浏览器已经在房间里了' };
+      }
+      if (claimed) seat.clientId = cid;
+      // 名字是座位的属性：回房**不改名、不换队**（要改走「离开房间 → 改名 → 重新进」）
+      seat.online = true;
+      return { ok: true, player: seat };
+    }
+
+    // 练习房只容一个人（ADR-0015）：别的浏览器拿链接进来就拒，他留在建房页。
+    // 自己回来（刷新页面 / 换个标签页）走上面那条「认座位」的路，不受这条限制。
+    if (room.practice && room.players.size > 0) {
+      return { ok: false, status: 400, error: '这是练习房，已经有人在练了' };
+    }
+
+    // 名字不能重（ADR-0029）：服务端说了算，客户端只负责把这句话显示出来
+    const taken = seatOfName(room, cleanName);
+    if (taken) {
+      return { ok: false, status: 409, error: `「${rawName || cleanName}」这个名字被占了，换一个吧` };
+    }
+
     const newPid = randomBytes(8).toString('hex');
     const p = {
       id: newPid,
+      clientId: cid,
       name: cleanName,
       side: wantSide,
       online: true,
@@ -59,7 +102,7 @@ export function createFlow(ctx) {
     room.players.set(p.id, p);
     room.sides[p.side].members.push(p.id);
     addLog(room, `${p.name} 加入了${room.sides[p.side].name}`, 'join', p.id);
-    return p;
+    return { ok: true, player: p };
   }
 
   // 3c-4：返回 changed —— true = 这一支原来会落盘，false = 不会。

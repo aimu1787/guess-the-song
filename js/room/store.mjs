@@ -46,7 +46,7 @@ export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
         red: { name: room.sides.red.name, members: room.sides.red.members.slice() },
         blue: { name: room.sides.blue.name, members: room.sides.blue.members.slice() }
       },
-      players: [...room.players.values()].map((p) => ({ id: p.id, name: p.name, side: p.side })),
+      players: [...room.players.values()].map((p) => ({ id: p.id, name: p.name, side: p.side, clientId: p.clientId || '' })),
       score: room.score,
       playerScores: [...room.playerScores.entries()],
       solvedCount: [...room.solvedCount.entries()],
@@ -120,7 +120,9 @@ export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
       for (const [pid, ms] of rec.playerTimes || []) room.playerTimes.set(pid, ms);
       room.score = { red: (rec.score && rec.score.red) || 0, blue: (rec.score && rec.score.blue) || 0 };
       for (const p of rec.players) {
-        room.players.set(p.id, { id: p.id, name: p.name || '匿名', side: p.side || (rec.mode === 'solo' ? 'solo' : 'red'), online: false, joinedAt: Date.now() });
+        // clientId 也存下来（ADR-0028）：重启后座位还认得「是哪个浏览器的人」，
+        // 老记录没这个字段 ⇒ 空字符串（那个座位下次进房时会被认领一次）
+        room.players.set(p.id, { id: p.id, name: p.name || '匿名', side: p.side || (rec.mode === 'solo' ? 'solo' : 'red'), clientId: p.clientId || '', online: false, joinedAt: Date.now() });
       }
       for (const t of ['red', 'blue']) {
         const saved = (rec.sides && rec.sides[t]) || {};

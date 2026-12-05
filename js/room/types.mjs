@@ -14,7 +14,8 @@
  * 房里的一个人。
  * @typedef {Object} Player
  * @property {string} id              pid
- * @property {string} name            昵称（进房时截到 20 字）
+ * @property {string} name            玩家名（进房时截到 20 字；名字定死在座位上，ADR-0029）
+ * @property {string} clientId        玩家身份：这个浏览器的号码（ADR-0028；老房间可能是空串）
  * @property {'red'|'blue'|'solo'} side
  * @property {boolean} online
  * @property {number} joinedAt        进房时刻（服务器时钟，毫秒）

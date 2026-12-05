@@ -13,7 +13,7 @@
  * `node -e "import('./js/room-page/gate.mjs')"` 只加载代码，不动页面。
  */
 import { lsGet, lsSet } from '../util.js';
-import { LS_NAME } from './storage.mjs';
+import { LS_NAME, clientId } from './storage.mjs';
 
 /* 单排页的建房 / 加房 UI（真身）。
  * 页面那边：function openGate() { gate.openGate(); } …… 调用点一行不改。 */
@@ -104,7 +104,7 @@ export function createSoloGate({
     lsSet(LS_NAME, name);
     joinBusy = true;
     try {
-      const r = await api(`/api/room/${urlRoom}/join`, { name });
+      const r = await api(`/api/room/${urlRoom}/join`, { name, clientId: clientId() });
       if (!r.ok) { gateErr(r.error || '进房失败'); return; }
       enterRoom(r.roomId || urlRoom, r.pid, r.state);
     } finally {
@@ -148,6 +148,7 @@ export function createSoloGate({
     const r = await api('/api/room', {
       name,
       mode: 'solo',
+      clientId: clientId(),
       dav: dav.cfg,
       totalSongs: Number(els.songCount.value) || 21,
       soloDur: Number(els.soloDur.value) || 3,   // 「片段时长」选的就是秒数
@@ -181,6 +182,7 @@ export function createSoloGate({
       name,
       mode: 'solo',
       practice: true,                 // 练习模式标记（ADR-0023）：不是档位，是独立标记
+      clientId: clientId(),
       dav: dav.cfg,
       soloDur: Number(els.soloDur.value) || 3,   // 「片段时长」选的就是秒数（练习房也用它）
       tempo: els.soloTempo ? els.soloTempo.value : undefined,   // 猜歌时长档位（练习房也用它）
@@ -281,7 +283,7 @@ export function createBidGate({
     if (getPid() || joinBusy) return;
     joinBusy = true;
     try {
-      const r = await api(`/api/room/${urlRoom}/join`, { name, side });
+      const r = await api(`/api/room/${urlRoom}/join`, { name, side, clientId: clientId() });
       if (!r.ok) { gateErr(r.error || '进房失败'); return; }
       enterRoom(r.roomId || urlRoom, r.pid, side, r.state);
     } finally {
@@ -318,7 +320,7 @@ export function createBidGate({
     gateErr('');
     els.btnCreate.disabled = true;
     const r = await api('/api/room', {
-      name, side: pendingSide, dav: cfg, totalSongs: Number(els.songCount.value) || 10,
+      name, side: pendingSide, clientId: clientId(), dav: cfg, totalSongs: Number(els.songCount.value) || 10,
       nameOrder: lsGet('guess-the-song.nameorder') === 'title' ? 'title' : 'artist',   // 曲库文件名次序（单机页那边设置过就共用）
       debug: urlDebug,
     });

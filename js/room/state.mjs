@@ -16,6 +16,13 @@ export const clampInt = (v, lo, hi, dflt) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
 };
 
+// 玩家名的比较口径（ADR-0029）：trim → NFKC（全角折成半角）→ 忽略大小写。
+// **显示**时保留玩家写的原样，只有「这两个名字算不算同一个」这件事按这个口径比 ——
+// 否则「ＬＯＶＥ」和「love」、「小明」和「小明 」能同时挤进一个房间。
+export function nameKey(s) {
+  return String(s || '').trim().normalize('NFKC').toLowerCase();
+}
+
 // 队伍/队员
 export function sideOf(room, id) { return room.sides[id]; }
 export function sizeOf(room, id) { return room.sides[id].members.length; }
