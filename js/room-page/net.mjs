@@ -1,0 +1,104 @@
+/* 房间页的服务层（阶段 2a 建）：HTTP 与 SSE 都在这里，页面只管显示和播放。
+ *
+ * 端点一律走相对路径（`/api/room/...`）：页面挂在哪个 host/port 上，请求就跟着走哪儿，
+ * 不写死 origin。身份走 `x-player-id` 头，不塞进 URL。
+ *
+ * `es` / `esFails` / `goneChecked` 是**每个实例的私有闭包变量**，一个 createNet 一份：
+ * 阶段 1 在 js/room-page/ 里踩过模块级游标的坑（跨文档串状态），这里不再犯。
+ * 页面上的 `roomId` / `pid` 由页面自己拿着，服务层每次现问现要（getPid / getRoomId）。
+ */
+import { ssGet, SS_ROOM, SS_PID } from './storage.mjs';
+
+export function createNet({ getPid, getRoomId, onStatus, refetchState, onGone, hooks = {} } = {}) {
+  const h = hooks;
+  let es = null;
+  let esFails = 0;
+  let goneChecked = '';     // 已经确认不存在的房间，避免反复请求
+  let leaving = false;      // 已经有一趟离开在途：重复的离开直接忽略
+
+  async function api(path, body, method = 'POST') {
+    try {
+      const headers = { 'content-type': 'application/json' };
+      const pid = getPid();
+      if (pid) headers['x-player-id'] = pid;
+      const res = await fetch(path, { method, headers, body: method === 'GET' ? undefined : JSON.stringify(body || {}) });
+      const j = await res.json().catch(() => ({}));
+      return { ok: res.ok && j.ok !== false, status: res.status, ...j };
+    } catch (e) {
+      return { ok: false, error: e && e.message ? e.message : '连不上服务器' };
+    }
+  }
+
+  function connect() {
+    const roomId = getRoomId();
+    if (es) { es.close(); es = null; }
+    es = new EventSource(`/api/room/${roomId}/events?pid=${encodeURIComponent(getPid())}`);
+    if (h.onStream) h.onStream(es);
+    es.onopen = () => { esFails = 0; onStatus(''); };
+    es.onmessage = (e) => { try { refetchState(JSON.parse(e.data)); } catch { /* 忽略半条消息 */ } };
+    es.onerror = () => {
+      if (h.onStreamError) h.onStreamError(es);
+      esFails += 1;
+      onStatus('和服务器的连接断了，正在重连…');
+      if (esFails >= 2) checkRoomGone();   // 连不上又连不上：可能房间已经没了
+    };
+  }
+
+  // 房间没了（服务重启，或者最后一个人也走了、房间被销毁）就回建房页，
+  // 别让人卡在一个已经不存在的房间的结算页上。
+  async function checkRoomGone() {
+    const roomId = getRoomId();
+    if (!roomId || goneChecked === roomId) return;
+    const r = await api(`/api/room/${roomId}/state`, null, 'GET');
+    if (r.status !== 404) return;
+    goneChecked = roomId;
+    if (es) { es.close(); es = null; }
+    h.clearKeys();
+    onGone();
+  }
+
+  // 进房间：记身份 → 建房页 UI 让位 → 先把手上这份快照画出来 → 连 SSE → 收尾（页面各自的 hook）
+  function enterRoom(id, myPid, state) {
+    h.setIdentity(id, myPid);
+    h.onEnterRoom(id);
+    if (state) refetchState(state);
+    connect();
+    h.onEntered(id);
+  }
+
+  // 离开房间：顶栏那颗按钮和 Ctrl+Q 都走这里，**一律先弹确认框**（GTS-2）。
+  // 「离开中」这个标志挡的是「手快」：确认框刚点掉、请求还在路上，又按了一次 Ctrl+Q。
+  // 标志在失败时放开（还能再试一次），成功时不用放开（马上就回建房页了）。
+  async function leaveRoom() {
+    const roomId = getRoomId();
+    if (!roomId) return;
+    if (leaving) return;
+    if (!confirm('确定离开这个房间吗？')) return;
+    leaving = true;
+    h.onLeaveStart();
+    const r = await api(`/api/room/${roomId}/leave`, {});
+    if (!r.ok) { leaving = false; h.onLeaveFail(r); return; }
+    // 回建房页：清掉记住的房间号和身份（拍卖页那边连队伍一起清），重新来
+    h.clearKeys();
+    h.clearIdentity();
+    onGone();
+  }
+
+  // 刷新页面：自动回到上次的房间（同一个 pid 重新 join，不会在队里多占一个位置）
+  async function tryRejoin(urlRoom) {
+    const room = ssGet(SS_ROOM), savedPid = ssGet(SS_PID);
+    if (!room || !savedPid) return false;
+    if (urlRoom && urlRoom !== room) return false;      // 明确进了别的房间 → 走正常加入流程
+    // 不传 side 和 name：刷新页面不应该把人换到别的队去，也不该把名字改成别的标签页的名字
+    const r = await api(`/api/room/${room}/join`, { pid: savedPid });
+    if (!r.ok || !r.pid) { h.clearKeys(); return false; }
+    h.onRejoin(r, room);
+    return true;
+  }
+
+  function close() {
+    if (es) { es.close(); es = null; }
+  }
+
+  return { api, connect, checkRoomGone, enterRoom, leaveRoom, tryRejoin, close, es: () => es };
+}

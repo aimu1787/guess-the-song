@@ -1,0 +1,35 @@
+# 本地私有模型路由配置（不提交到 Git 仓库）
+.thinkrail/models.yaml
+
+.DS_Store
+
+# python 工具缓存（`.thinkrail/tools/` 下的记账脚本）
+__pycache__/
+
+# 子会话的临时工作目录（进度、探针副本）；产物打包放 .thinkrail/context/_work/
+_work/
+
+# 本地配置（里面有 WebDAV 密码，不要提交）
+.env
+
+node_modules/
+
+# sqlite 落盘（房间快照 / 副歌缓存），只在服务端有
+/data/
+
+# Playwright MCP 的截图/控制台记录
+.playwright-mcp/
+
+# 本地安装的 agent skills（工具装出来的缓存，不属于项目源码）
+.agents/
+skills-lock.json
+
+# 调样式时随手截的图
+/*.png
+
+# `.thinkrail/` 是本地工作流脚手架，不进仓库：里面的 `context/` 自带 `.gitignore`（`*`）
+# 兜住全部产物，上面再精确忽略 `.thinkrail/models.yaml`
+
+# 发版说明的本地留档（docs/releases/vX.Y.Z.md）：自己留着、贴到 release 上，
+# 仓库里留 CHANGELOG.md 就够了（ADR-0027）
+docs/releases/

@@ -1,0 +1,690 @@
+/* 歌er特熟 的公共样式：单机模式（index.html）、单排模式（solo.html）、拍卖模式（bid.html）共用这一份。
+   从 index.html 里抽出来的，改这里两边都跟着变。 */
+
+  /* ================= 主题 token =================
+     一层「角色命名」的 token，两套主题各给一份值：
+       :root                  → 浅色（白天：暖阳金黄）
+       :root[data-theme=dark] → 深色（夜晚：暖黑 + 琥珀）
+     为什么不用 @media (prefers-color-scheme)：那样深色的值要写两遍（一遍在媒体查询里、
+     一遍在手动切换里），改一处容易漏另一处。取值与理由见 docs/color-scheme.md，决策见 ADR-0024。
+     深色是「现在这套」的原值，浅色是另起的一套 —— 不是同一个界面调个亮度。 */
+  :root{
+    /* 底与面 */
+    --bg:#fdf8ef; --bg-2:#f7efdf;
+    --panel:#ffffff; --panel-2:#fbf5ea; --panel-hi:#fffdf8;
+    --panel-fade:rgba(255,253,248,.72);
+    --field:#fbf4e6; --field-hi:#f2e6ce;
+    /* 字：正文 / 次要 */
+    --ink:#2a2018; --muted:#7a6a57;
+    /* 强调色三件套：文字色 / 填充色 / 填充上的字。
+       同一个色值不可能既当正文又当按钮底（白底上的金黄当正文只有 2.3:1，当按钮底配深色字却有 9:1），
+       所以拆成三枚，深浅各自给值。 */
+    --accent:#9a5b12; --accent-fill:#f2b53f; --on-accent:#2a1c05;
+    --accent-fill-hi:#ffd06a; --accent-2:#c2410c;
+    --accent-soft:rgba(242,181,63,.20); --accent-soft-hi:rgba(242,181,63,.38);
+    --accent-line:rgba(154,91,18,.38);
+    /* 阳光与唱机光晕 */
+    --sun-glow:#fff4d8;
+    --halo:rgba(242,181,63,.42); --halo-2:rgba(242,181,63,.14);
+    /* 边与线：--ring 是装饰线，--ring-strong 是可交互控件的描边（≥3:1） */
+    --ring:#e6d6bb; --ring-strong:#a8843f; --hair:#f0e4cd;
+    /* 队色与语义色：语义不变，只调深浅 */
+    --team-red:#b3352a; --team-red-soft:rgba(179,53,42,.12); --team-red-line:rgba(179,53,42,.45);
+    --team-blue:#2f5ea8; --team-blue-soft:rgba(47,94,168,.12); --team-blue-line:rgba(47,94,168,.45);
+    --ok:#1f7a3d; --err:#9c2f1f; --warn:#8a5a12;
+    --ok-line:rgba(31,122,61,.45); --err-line:rgba(156,47,31,.45); --warn-line:rgba(138,90,18,.45);
+    --info:#3d5f85; --info-soft:rgba(61,95,133,.12); --info-line:rgba(61,95,133,.32);
+    /* 浮层、遮罩与影子：浅色下的影子是暖调的，纯黑搬到白底上会发灰发脏 */
+    --veil:rgba(255,250,240,.72); --veil-soft:rgba(250,244,232,.78);
+    --surface:#fffdf8; --surface-glass:rgba(255,253,248,.92); --surface-row:rgba(122,90,40,.05);
+    --sunken:rgba(122,90,40,.05);        /* 凹进去的底（聊天框、输入框内底） */
+    --glass:rgba(255,253,248,.86);       /* 浮在页面上的玻璃面板 */
+    --glass-strong:rgba(255,253,248,.94);/* 玻璃面板上的圆按钮（要压住底下的东西） */
+    --bottom-fade:rgba(253,248,239,.85); /* 底部固定条上方那段渐隐 */
+    --scrollbar:rgba(42,32,24,.18);
+    --shadow:0 40px 80px rgba(122,86,40,.14);
+    --shadow-strong:0 36px 72px rgba(122,86,40,.16);
+    --shadow-accent:0 10px 24px rgba(217,139,58,.22);
+    --shadow-sm:0 10px 22px rgba(122,86,40,.16);
+    --shadow-play:0 14px 30px rgba(140,47,38,.32);
+    /* 时间轴 */
+    --tl-from:rgba(194,65,12,.45); --tl-to:rgba(242,181,63,.75);
+    --tl-head:#2a2018; --tl-head-glow:rgba(217,139,58,.5); --tl-hover:rgba(42,32,24,.45);
+    --track:#efe2ca;
+    /* 杂项 */
+    --selection:rgba(242,181,63,.45);
+    --tint-soft:rgba(42,32,24,.05);
+    --inset-hi:rgba(255,255,255,.9);
+    --inset:rgba(42,32,24,.16);
+    --skeleton:#e6d9c2;
+    --neutral-from:#f7efe0; --neutral-to:#e9ddc6; --neutral-ink:#2a2018;
+    --dots:rgba(42,32,24,.05);
+    --text-halo:rgba(255,255,255,.85);
+    /* 练习模式：跟主按钮同一族金黄，但降一级（浅金底 + 深棕字） */
+    --practice-from:#fff6e0; --practice-to:#fbe6bb; --practice-line:#e0a253; --practice-ink:#7a4a12;
+  }
+  :root[data-theme="dark"]{
+    --bg:#17130d; --bg-2:#1e1811;
+    --panel:#241d14; --panel-2:#1b1714; --panel-hi:#2a2218;
+    --panel-fade:rgba(42,34,24,.72);
+    --field:#1e1811; --field-hi:#1f1a16;
+    --ink:#f7f0e2; --muted:#ab9c84;
+    --accent:#f0b64a; --accent-fill:#f0b64a; --on-accent:#2a1c05;
+    --accent-fill-hi:#f7c76b; --accent-2:#a8402c;
+    --accent-soft:rgba(240,182,74,.16); --accent-soft-hi:rgba(240,182,74,.28);
+    --accent-line:rgba(240,182,74,.45);
+    --sun-glow:rgba(240,182,74,.10);
+    --halo:rgba(240,182,74,.22); --halo-2:rgba(240,182,74,.07);
+    --ring:#40352a; --ring-strong:#7d6647; --hair:#322a20;
+    --team-red:#f0938a; --team-red-soft:rgba(176,58,46,.18); --team-red-line:rgba(176,58,46,.45);
+    --team-blue:#96b8f0; --team-blue-soft:rgba(52,104,190,.18); --team-blue-line:rgba(70,130,220,.45);
+    --ok:#8fd69b; --err:#ff9d94; --warn:#e0a35c;
+    --ok-line:rgba(143,214,155,.55); --err-line:rgba(255,157,148,.55); --warn-line:rgba(214,166,90,.6);
+    --info:#9fb6cf; --info-soft:rgba(120,150,190,.13); --info-line:rgba(120,150,190,.30);
+    --veil:rgba(8,7,6,.8); --veil-soft:rgba(10,8,7,.72);
+    --surface:rgba(26,22,19,.97); --surface-glass:rgba(24,20,17,.72); --surface-row:rgba(255,255,255,.045);
+    --sunken:rgba(23,19,16,.3);
+    --glass:rgba(24,20,17,.38);
+    --glass-strong:rgba(24,20,17,.86);
+    --bottom-fade:rgba(12,10,9,.82);
+    /* 滚动条滑块：原来用半透明白（rgba(255,255,255,.16)），宽屏上它贴在视口右缘，
+       远看像一条白边（GTS-43）⇒ 改成暗褐；浅色主题那套本来就是深色的。 */
+    --scrollbar:rgba(120,105,90,.55);
+    --shadow:0 44px 90px rgba(0,0,0,.6);
+    --shadow-strong:0 40px 90px rgba(0,0,0,.6);
+    --shadow-accent:0 14px 30px rgba(140,47,38,.42);
+    --shadow-sm:0 10px 22px rgba(0,0,0,.3);
+    --shadow-play:0 14px 30px rgba(140,47,38,.42);
+    --tl-from:rgba(140,47,38,.45); --tl-to:rgba(217,139,58,.55);
+    --tl-head:#f6efe3; --tl-head-glow:rgba(255,236,200,.55); --tl-hover:rgba(246,239,227,.5);
+    --track:#221d19;
+    --selection:rgba(217,139,58,.4);
+    --tint-soft:rgba(255,255,255,.05);
+    --inset-hi:rgba(255,255,255,.05);
+    --inset:rgba(0,0,0,.5);
+    --skeleton:#2b2622;
+    --neutral-from:#3d372f; --neutral-to:#282219; --neutral-ink:#e8ddcd;
+    --dots:rgba(255,255,255,.035);
+    --text-halo:rgba(0,0,0,.9);
+    /* 练习模式：深色下是压暗一级的金黄（不能还用紫，跟主按钮就不像一家了） */
+    --practice-from:#3d3119; --practice-to:#2a2213; --practice-line:#6b5326; --practice-ink:#f0c98a;
+  }
+
+  /* 切主题时的一次性淡入淡出：只在 .theme-switching 这 200ms 里给所有元素挂过渡。
+     平时绝不能留常驻 transition —— 那会让 hover、进度条、播放键全变黏糊。 */
+  html.theme-switching, html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after{
+    transition:background-color .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease, fill .15s ease !important;
+  }
+
+  *{box-sizing:border-box}
+  ::selection{background:var(--selection); color:var(--ink)}
+  html{min-height:100%; -webkit-text-size-adjust:100%}
+  body{min-height:100%}
+  body{
+    margin:0; color:var(--ink);
+    font-family:"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    /* 页面底色：顶上落一层阳光（浅色是暖阳，深色是极淡的琥珀雾） */
+    background:
+      radial-gradient(120% 70% at 50% -12%, var(--sun-glow) 0%, transparent 64%),
+      radial-gradient(120% 90% at 50% -10%, var(--bg-2) 0%, var(--bg) 60%);
+    display:flex; align-items:flex-start; justify-content:center;
+    padding-top:32px; padding-bottom:32px;
+    padding-left:max(18px, env(safe-area-inset-left));
+    padding-right:max(18px, env(safe-area-inset-right));
+    -webkit-font-smoothing:antialiased;
+  }
+  body::before{
+    content:""; position:fixed; inset:0; pointer-events:none; opacity:.35;
+    background-image:radial-gradient(var(--dots) 1px, transparent 1px);
+    background-size:3px 0; mix-blend-mode:overlay;
+  }
+
+  /* ---------- 滚动条 ----------
+     三个页面（单机 / 单排 / 拍卖）统一成这一套，所以放在公共样式里。
+     之前这组规则只写在 css/online.css 里，而单机页没加载那份文件，
+     于是单机页用的是浏览器默认滚动条 —— 粗细、颜色都跟别的页对不上。
+     宽度 8px：macOS 默认的 overlay 滚动条宽到十几像素，压在唱机面板边上很抢眼。
+     轨道透明：滚动条只占一条窄边，不该再画一道背景把版面切开。 */
+  html{ scrollbar-width:thin; scrollbar-color:var(--scrollbar) transparent; }
+  ::-webkit-scrollbar{ width:8px; height:8px; }
+  ::-webkit-scrollbar-track{ background:transparent; }
+  ::-webkit-scrollbar-thumb{ background:var(--scrollbar); border-radius:4px; }
+  ::-webkit-scrollbar-thumb:hover{ background:var(--muted); }
+
+  /* 单机页的滚动容器：宽屏时整页不滚、内容自己滚（跟房间页的 .mwrap 一个做法，GTS-43）
+     整页滚动条贴在视口右缘，滑块是半透明白的，远看像一条白边；
+     改成内容区自己滚之后，滚动条跟着内容列走，三页的滚动条也就统一了。 */
+  .pagewrap{ width:100%; position:relative; z-index:1; }
+
+  @media (min-width:901px){
+    body{ height:100vh; overflow:hidden; }
+    .pagewrap{ height:100%; overflow-y:auto; }
+  }
+
+  .deck{
+    /* 单机页保持两列：唱机在左、标题和控件在右（在线模式是两个房间页，那边是单列、唱机在正上方） */
+    width:min(960px,100%); position:relative; z-index:1; margin:auto;
+    background:linear-gradient(180deg,var(--panel-hi),var(--panel-2));
+    border:1px solid var(--ring); border-radius:28px; padding:34px 38px 30px;
+    box-shadow:var(--shadow-strong), inset 0 1px 0 var(--inset-hi);
+    display:grid; grid-template-columns:minmax(260px,1fr) minmax(300px,1.05fr); gap:38px; align-items:center;
+  }
+
+  /* ---------- 唱机 ---------- */
+  .stage{position:relative; width:100%; aspect-ratio:1/1}
+  /* 唱片压在台面上的那圈影：画在「不转」的东西上。
+     以前这圈影写在 .platter 的 box-shadow 里（偏 26px），可 .platter 整张在转
+     （animation:spin），于是那团黑影跟着唱片转圈 —— 浅色下看得很明显，
+     深色下也在，只是不那么显眼。唱片要转，影不该跟着转。 */
+  .stage::before{
+    content:""; position:absolute; left:11%; top:11%; width:78%; height:78%; border-radius:50%;
+    box-shadow:var(--shadow-strong);
+  }
+  .platter{
+    /* 居中按「唱片圆」本身对齐（.platter 与里面的 .label 同心，量哪个都一样）：
+       78% 见方的圆放进 100% 见方的 .stage 里，left/top 都是 (100-78)/2 = 11%，
+       圆的中心就落在 .stage 的中心，而不是贴在左边留一截空白 */
+    position:absolute; left:11%; top:11%; width:78%; height:78%; border-radius:50%;
+    /* 黑胶本体：这是实物，不跟主题走（改了两套就成了两个产品） */
+    background:
+      repeating-radial-gradient(circle at 50% 50%, #16130f 0 3px, #0d0b09 3px 6px),
+      radial-gradient(circle at 50% 50%, #1a1613, #0c0a09);
+    /* 光晕写在黑胶自己的 box-shadow 上（不写径向渐变）：唱片直径跟着 .stage 走，
+       按百分比写渐变的话最亮那一圈会整个藏到盘面底下。
+       这两条都是「对称」的影，转起来看不出动静；偏了位置的影都挪到 .stage::before 去了。 */
+    box-shadow:
+      0 0 30px 0 var(--halo),
+      0 0 90px 24px var(--halo-2),
+      inset 0 0 0 1px rgba(255,255,255,.045),
+      inset 0 0 60px rgba(0,0,0,.6);
+    animation:spin 3.2s linear infinite; animation-play-state:paused;
+  }
+  .platter.playing{animation-play-state:running}
+  @keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+  .platter::after{
+    /* 黑胶外圈的那道纹路：跟着黑胶带一起收窄，正好落在带子的中间 */
+    content:""; position:absolute; inset:7.5%; border-radius:50%;
+    border:1px solid rgba(255,255,255,.055);
+  }
+  .label{
+    /* 唱片外径不变，黑胶环留 15%，封面占唱片的七成；中心不再打孔 */
+    position:absolute; inset:15%; border-radius:50%; overflow:hidden; z-index:2;
+    /* 中心那张封面也跟着唱片转，所以它身上的影只能是「同心」的：
+       偏了位置的那圈影（以前是 0 14px 30px）会跟着转，跟唱片外面那团一个毛病。 */
+    box-shadow:0 0 0 3px rgba(0,0,0,.5);
+    background:#201b17;
+  }
+  /* 封面默认不画：只有 player.setCover() 真的给了图才加上 .shown，
+     这样刷新时「状态还没贴到 body 上、图先画出来」的闪白就不会发生 */
+  .label img{width:100%; height:100%; object-fit:cover; display:block; visibility:hidden}
+  .label img.shown{visibility:visible}
+  .label img.no-cover{visibility:hidden}
+  /* 没有封面时唱机中心就是哑光黑。
+     中心那圈径向高光（.label::after）与黑胶带上那道斜向亮面（.sheen）已经全局去掉：
+     那两道亮面原来只在「没封面」时压掉，有封面时照旧叠在封面上 —— 于是封面还在路上
+     （图没到、样式先翻了）就看着像「有封面」，其实中心空着。去掉之后：有没有封面
+     都只是封面本身，中心该是哑光黑就是哑光黑。 */
+  .label.no-cover{ background:#100e0c; }   /* 没封面：中心是哑光黑（不是深棕） */
+
+  /* ---------- 唱臂（参考真实唱机：圆底座 + 配重 + S 形银管 + 唱头） ---------- */
+  .tonearm{
+    position:absolute; left:69%; top:3%; width:40%; height:63.4%; z-index:4;   /* 跟着唱片一起往右挪 11%：唱针和盘面的相对位置一点没变（画出来的部分仍落在 100% 以内） */
+    pointer-events:none;
+    transform-origin:55% 24.2%; transform:rotate(var(--arm-angle, 6.7deg));   /* 没在放歌时唱针停在唱片最外圈（6.7deg 是量出来的，和 player.js 的 ARM_REST 一致） */
+    transition:transform .35s cubic-bezier(.4,0,.2,1);
+    filter:drop-shadow(0 10px 14px rgba(0,0,0,.45));
+  }
+  .tonearm .arm{ width:100%; height:100%; display:block; overflow:visible; }
+  /* ---------- 信息与控制 ---------- */
+  .badges{display:flex; align-items:center; gap:8px; flex-wrap:wrap}
+  .era{
+    display:inline-block; padding:5px 12px; border-radius:999px; font-size:13px; letter-spacing:.8px;
+    background:var(--accent-soft); color:var(--accent); border:1px solid var(--accent-line);
+  }
+  .durbadge{
+    display:inline-block; padding:5px 12px; border-radius:999px; font-size:13px; letter-spacing:.8px;
+    background:var(--info-soft); color:var(--info); border:1px solid var(--info-line);
+    font-variant-numeric:tabular-nums;
+  }
+  .title{margin:14px 0 6px; font-size:32px; line-height:1.2; letter-spacing:.4px}
+  .clickable{cursor:pointer}
+  .clickable:hover{color:var(--accent)}
+  .platter.clickable:hover{filter:brightness(1.08)}
+  .clickable:focus-visible{outline:2px solid var(--accent); outline-offset:4px; border-radius:6px}
+  .artist{margin:0 0 4px; color:var(--muted); font-size:17px}
+  .album{margin:0; color:var(--muted); font-size:13px}
+
+  .fields{display:flex; gap:12px; margin:24px 0 18px; flex-wrap:wrap}
+  .field{
+    flex:1 1 150px; background:var(--field); border:1px solid var(--ring); border-radius:14px; padding:10px 13px 12px;
+    transition:border-color .2s, box-shadow .2s;
+  }
+  .field:focus-within{border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft)}
+  .field label{display:block; font-size:12px; color:var(--muted); margin-bottom:8px; letter-spacing:.5px}
+  .mm-ss{display:flex; align-items:baseline; gap:4px}
+  .mm-ss input{
+    width:44px; background:transparent; border:none; color:var(--ink); outline:none;
+    font-family:inherit; font-weight:600; font-size:26px; line-height:1.1; letter-spacing:1px; text-align:center; padding:0;
+  }
+  .mm-ss .colon{color:var(--muted); font-size:22px}
+  .mm-ss .unit{color:var(--muted); font-size:12px; margin-left:6px; white-space:nowrap}
+  #start{
+    width:96px; background:transparent; border:none; color:var(--ink); outline:none;
+    font-family:inherit; font-weight:600; font-size:26px; line-height:1.1; letter-spacing:1.5px; text-align:center; padding:0;
+    font-variant-numeric:tabular-nums;
+  }
+  #start.editing{color:var(--accent); letter-spacing:2.5px}
+  #dur{width:100%; background:transparent; border:none; color:var(--ink); outline:none; font-family:inherit; font-weight:600; font-size:26px; line-height:1.1; letter-spacing:1px; padding:0}
+  #dur::-webkit-outer-spin-button,#dur::-webkit-inner-spin-button{opacity:.4}
+
+  .actions{display:flex; align-items:center; gap:14px; flex-wrap:wrap}
+  .play{
+    width:64px; height:64px; border-radius:50%; border:none; cursor:pointer; color:#fff; font-size:23px;
+    background:radial-gradient(circle at 32% 26%, #e0573f, var(--accent-2));
+    box-shadow:var(--shadow-play), inset 0 1px 0 rgba(255,255,255,.32);
+    transition:transform .15s ease, filter .2s;
+  }
+  .play:hover{transform:translateY(-1px); filter:brightness(1.06)}
+  .play:active{transform:translateY(1px)}
+  .play[disabled]{opacity:.45; cursor:not-allowed; filter:grayscale(.4)}
+  /* 播放键的图标是文字字形（Arial），得按实测的偏差微调，不能只靠字盒居中：
+     · 三角 ▶：墨迹包围盒中心只差 0.62px，但重心偏左 3.34px（重心在左边那条竖边上）
+       ⇒ 眼睛跟重心走，所以往右挪 3px。竖着也偏高（墨迹中心比圆心高 1.2px）⇒ 往下 1px。
+     · 暂停 ❚❚：两根条本来就居中（墨迹中心比字盒中心只偏左 0.81px），竖着也正好在圆心
+       ⇒ 只补那 0.8px，竖着不动。
+     规则按「形状」（data-glyph）写，不按「状态」（data-face）写：暂停时图标也是三角，
+     按状态写就会让暂停的三角拿到双竖条那套挪法 ⇒ 位置又跑回没调过的地方。
+     图标放在 <span class="picon"> 里，就是为了能单独把它挪位置；
+     ADR-0025 记的图标字面量（▶ / ❚❚）没变。 */
+  .play .picon{ display:inline-block; }
+  .play[data-glyph="tri"] .picon{ transform:translate(3px, 1px); }
+  .play[data-glyph="bars"] .picon{ transform:translateX(.8px); }
+  /* 上一首 / 下一首：跟播放键一个风格，只是底色换成中性 */
+  .play.neutral{
+    width:48px; height:48px; font-size:0;
+    background:linear-gradient(180deg,var(--neutral-from),var(--neutral-to));
+    color:var(--neutral-ink);
+    box-shadow:var(--shadow-sm), inset 0 1px 0 var(--inset-hi);
+  }
+  .play.neutral svg{width:19px; height:19px; display:block; margin:0 auto}
+  .play.neutral[disabled]{opacity:.38; cursor:not-allowed; filter:none}
+  .next[disabled]{opacity:.4; cursor:not-allowed}
+  .next{
+    padding:13px 18px; border-radius:13px; border:1px solid var(--ring-strong); background:var(--field); color:var(--ink);
+    cursor:pointer; font-size:14px; font-family:inherit; transition:border-color .2s, background .2s;
+  }
+  .next:hover:not(.practicebtn){border-color:var(--accent); background:var(--field-hi)}
+  /* ---------- 「浅金钮」这一族 ----------
+   * 浅金底 + 金色描边 + 深棕字：跟主按钮同色系，但降一级，别跟主按钮抢。
+   * 这一族有两颗钮 —— 单排页建房面板的「练习模式」和单机页的「播放副歌」——
+   * 取色放这一处，两颗共用，别各写一份（改色只改这一处）。 */
+  .practicebtn, .createbtn.practice{
+    background:linear-gradient(180deg,var(--practice-from),var(--practice-to));
+    border-color:var(--practice-line); color:var(--practice-ink);
+    box-shadow:var(--shadow), inset 0 1px 0 var(--inset-hi);
+    font-weight:700;
+  }
+  .practicebtn:hover, .createbtn.practice:hover{ filter:brightness(1.06); }
+  .practicebtn:active, .createbtn.practice:active{ transform:translateY(1px); }
+
+  /* ---------- 歌曲时间轴 ---------- */
+  .timeline{margin-top:22px}
+  .tl-wrap{position:relative; padding:11px 0; margin:-11px 0; touch-action:none}
+  .tl-track{
+    position:relative; height:12px; border-radius:99px; background:var(--track);
+    border:1px solid var(--hair); box-shadow:inset 0 1px 3px var(--inset);
+    cursor:pointer; touch-action:none;
+  }
+  .tl-hover{
+    position:absolute; top:-4px; bottom:-4px; width:2px; border-radius:2px;
+    background:var(--tl-hover); opacity:0; pointer-events:none; transition:opacity .12s ease;
+  }
+  .tl-hover.on{opacity:1}
+  .tl-tip{
+    position:absolute; bottom:20px; transform:translateX(-50%); white-space:nowrap;
+    padding:2px 7px; border-radius:6px; background:var(--surface); border:1px solid var(--hair);
+    color:var(--ink); font-size:11px; font-variant-numeric:tabular-nums; opacity:0; pointer-events:none;
+    transition:opacity .12s ease;
+  }
+  .tl-tip.on{opacity:1}
+  .tl-played{
+    position:absolute; top:0; bottom:0; left:0; border-radius:99px;
+    background:linear-gradient(90deg, var(--tl-from), var(--tl-to));
+  }
+  .tl-seg{
+    position:absolute; top:-4px; bottom:-4px; box-sizing:border-box; border-radius:99px;
+    background:var(--accent-soft); border:1px solid var(--accent-line);
+    transition:left .2s ease, width .2s ease;
+  }
+  .tl-head{
+    position:absolute; top:-7px; width:3px; height:26px; border-radius:2px; transform:translateX(-1.5px);
+    background:var(--tl-head); box-shadow:0 0 9px var(--tl-head-glow);
+  }
+  .tl-labels{display:flex; justify-content:space-between; margin-top:8px; font-size:11.5px; color:var(--muted); letter-spacing:.3px}
+  .tl-labels b{color:var(--ink); font-weight:600}
+
+  .status{margin:12px 0 0; font-size:12.5px; color:var(--muted); line-height:1.6; min-height:1.6em}
+  .status.warn{color:var(--warn)}
+  .status.ok{color:var(--ok)}      /* 猜对了 */
+  .status.err{color:var(--err)}     /* 猜错了 */
+
+  /* ---------- 音源设置 ---------- */
+  .settings{margin-top:16px; border-top:1px solid var(--hair); padding-top:12px}
+  .settings summary{cursor:pointer; font-size:12px; color:var(--muted); letter-spacing:.5px; list-style:none}
+  .settings summary::-webkit-details-marker{display:none}
+  .settings summary::before{content:"⚙ "; }
+  .settings summary:hover{color:var(--accent)}
+  .settings-body{margin-top:12px; display:flex; gap:8px; flex-wrap:wrap; align-items:center}
+  .settings-body input{
+    flex:1 1 220px; min-width:180px; background:var(--field); border:1px solid var(--ring-strong); border-radius:10px;
+    padding:9px 12px; color:var(--ink); font:13px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace; outline:none;
+  }
+  .settings-body input:focus{border-color:var(--accent)}
+  .settings-body button{
+    padding:9px 15px; border-radius:10px; border:1px solid var(--accent-line); background:var(--accent-soft);
+    color:var(--accent); cursor:pointer; font-size:13px; font-family:inherit;
+  }
+  .settings-body button:hover{background:var(--accent-soft-hi)}
+  .settings-note{flex:1 0 100%; margin:2px 0 0; font-size:11.5px; color:var(--muted); line-height:1.6}
+  .settings-note a{color:var(--accent)}
+  /* 文件名次序：跟其它输入框同一套外观 */
+  .settings-row{flex:1 0 100%; display:flex; align-items:center; gap:8px; margin:6px 0 0;
+                font-size:13px; color:var(--muted)}
+  #nameOrder{appearance:none; -webkit-appearance:none; background:var(--bg-2); color:var(--ink);
+             border:1px solid var(--hair); border-radius:9px; padding:7px 30px 7px 10px; font:inherit; font-size:13px;
+             background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);
+             background-position:calc(100% - 16px) 14px, calc(100% - 11px) 14px; background-size:5px 5px,5px 5px; background-repeat:no-repeat}
+  #nameOrder:focus{outline:2px solid var(--accent); outline-offset:1px}
+  .version-line{flex:1 0 100%; margin:14px 0 0; padding-top:10px; border-top:1px solid var(--hair);
+                 font-size:11px; color:var(--muted); letter-spacing:.3px}
+  .version-line span{color:var(--muted)}
+  .settings-block{padding:12px 0 6px; border-bottom:1px dashed var(--hair)}
+  .settings-block:last-of-type{border-bottom:none}
+  .settings-block h4{margin:0 0 10px; font-size:12.5px; color:var(--muted); font-weight:600; letter-spacing:.6px}
+  .tabpanel{padding-top:12px}
+  .tabpanel[hidden]{display:none}
+  .settings-body input.wide{flex:1 1 100%}
+  .settings-body button.ghost{border-color:var(--ring-strong); background:var(--field); color:var(--muted)}
+  .settings-body button.ghost:hover{border-color:var(--accent); color:var(--ink)}
+  .busy-veil{
+    position:absolute; inset:0; z-index:5; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px;
+    color:var(--ink); text-shadow:0 1px 8px var(--text-halo), 0 0 2px var(--text-halo);
+  }
+  .busy-veil[hidden]{display:none}
+  .busy-veil b{font-size:15px; font-weight:600; letter-spacing:.02em}
+  .busy-veil small{color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums}
+  .busy-veil .spin{
+    width:26px; height:26px; border-radius:50%;
+    border:3px solid var(--ring-strong); border-top-color:var(--accent);
+    box-shadow:0 0 10px var(--halo);
+    animation:spin .9s linear infinite;
+  }
+  @keyframes spin{to{transform:rotate(360deg)}}
+  body.busy .platter, body.busy .tonearm{filter:saturate(.5) brightness(.82)}
+  body.busy .fields, body.busy .actions, body.busy .timeline{opacity:.45; pointer-events:none}
+  body.busy .srcswitch{opacity:.45; pointer-events:none}
+  #davInfo{color:var(--muted); margin:8px 0 0}
+  #davInfo.err{color:var(--err)}
+  #davMissingBox{margin:10px 0 0; border-top:1px solid var(--ring); padding-top:8px}
+  #davMissingBox summary{cursor:pointer; color:var(--accent); font-size:13px}
+  #davMissing{max-height:220px; overflow:auto; margin:8px 0; padding:8px 10px; background:var(--field);
+    border:1px solid var(--ring); border-radius:8px; color:var(--muted); font-size:12px; line-height:1.5; white-space:pre-wrap}
+  #davMissingSave{margin-top:2px}
+
+  /* ---------- 音源切换 ---------- */
+  /* 顶栏固定在顶部：页面往下滚时，音源切换和那一排开关一直留在最上面 */
+  .topbar{
+    display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px;
+    position:sticky; top:0; z-index:30;
+    /* 实底垫住滚上来的内容，下方再铺一段渐隐，边缘就不会硬切。
+       实底取 --panel-hi（面板顶上的那个色）而不是 --panel：面板本身是渐变，
+       顶栏用纯色会在浅色下白出一道横条。 */
+    background:var(--panel-hi);
+    -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px);
+    padding:14px 0 10px; margin-top:-14px;
+  }
+  .topbar::after{
+    content:""; position:absolute; left:0; right:0; top:100%; height:22px; pointer-events:none;
+    background:linear-gradient(180deg, var(--panel-hi) 0%, var(--panel-fade) 45%, transparent 100%);
+  }
+
+  .srcswitch{
+    display:inline-flex; gap:4px; padding:4px;
+    border-radius:999px; background:var(--field); border:1px solid var(--ring);
+  }
+  .srcswitch button{
+    padding:7px 16px; border-radius:999px; border:none; background:transparent; color:var(--muted);
+    cursor:pointer; font-family:inherit; font-weight:400; font-size:13px; line-height:1.2; letter-spacing:.3px; transition:background .2s, color .2s;
+  }
+  .srcswitch button.on{background:var(--accent-soft); color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent-line)}
+  .srcswitch button:hover{color:var(--ink)}
+  .srcswitch button.on:hover{color:var(--accent)}
+
+
+
+  /* ---------- 播放模式：一排无边框图标按钮（子选项小一号） ---------- */
+  .modebtns{display:flex; align-items:center; gap:6px}
+  .iconbtn{
+    width:32px; height:32px; border-radius:9px; flex:0 0 auto;
+    display:inline-flex; align-items:center; justify-content:center;
+    border:0; background:transparent; color:var(--muted);
+    cursor:pointer; transition:color .2s, background .2s;
+  }
+  .iconbtn svg{width:17px; height:17px; display:block}
+  /* .iconbtn 写了 display:inline-flex ⇒ 会盖掉浏览器默认的 [hidden]{display:none}，
+     所以凡是用 hidden 属性切换的图标按钮都要有这条守卫（单机页的「纠错」钮、
+     房间页的「报错」「暂停副歌」「?」都是）。 */
+  .iconbtn[hidden]{ display:none; }
+  .iconbtn:hover{color:var(--ink); background:var(--tint-soft)}
+  .iconbtn.on{color:var(--accent); background:var(--accent-soft)}
+  .iconbtn:focus-visible{outline:none; box-shadow:0 0 0 3px var(--accent-soft)}
+  /* 猜歌模式的子选项（小一号） */
+  .iconbtn.sm{width:25px; height:25px; border-radius:8px}
+  .iconbtn.sm svg{width:14px; height:14px}
+  /* 不在猜歌模式时子选项淡出；随机模式下直接藏起来。
+     只针对猜歌模式那两颗子选项（.modeopt）：歌名旁边那颗「纠错」钮也是
+     .iconbtn.sm，早先跟着一起被藏了 —— 随机播放时歌名明明露着，右边却没有
+     纠错钮可点。 */
+  body:not(.guessmode) .modeopt{opacity:.4}
+  body.shuffle .modeopt{display:none}
+  /* 普通播放随机：起点固定 0，起点框和时长框变灰锁定 */
+  body.shuffle #start, body.shuffle #dur{opacity:.45; cursor:not-allowed}
+  /* 主题钮：三种状态三枚图标，只换按钮上的 data-mode，不换 DOM（换 DOM 会抖一下） */
+  [data-theme-toggle] svg.ic{ display:none }
+  [data-theme-toggle][data-mode="auto"] svg.ic-auto,
+  [data-theme-toggle][data-mode="light"] svg.ic-light,
+  [data-theme-toggle][data-mode="dark"] svg.ic-dark{ display:block }
+  /* 主题钮用强调色点一下眼，让人知道这儿能切主题 */
+  .iconbtn.themebtn{ color:var(--accent); background:var(--accent-soft) }
+  .iconbtn.themebtn:hover{ color:var(--accent); background:var(--accent-soft-hi) }
+  /* 骨架屏：名字 / 歌手 / 专辑换成闪烁的灰条 */
+  body.guess .title, body.guess .artist, body.guess .album{
+    position:relative; color:transparent !important; user-select:none;
+  }
+  /* 藏起来的时候统一占一行的高度，不因为歌名长短而变 */
+  body.guess .title{height:1.2em; overflow:hidden}
+  body.guess .artist{height:1.35em; overflow:hidden}
+  body.guess .album{height:1.25em; overflow:hidden}
+  body.guess .title::after, body.guess .artist::after, body.guess .album::after{
+    content:""; position:absolute; top:0; left:0; height:1em; border-radius:7px;
+    background:var(--skeleton);
+  }
+  body.guess .title::after{right:26%}
+  body.guess .artist::after{width:42%; height:.82em}
+  body.guess .album::after{width:27%; height:.72em}
+  /* 封面也藏起来，唱片中心只留一个问号（跟没有封面一样，不留高光） */
+  body.guess .label img{visibility:hidden}
+  body.guess .label::after{display:none}
+  body.guess .label::before{
+    content:"?"; position:absolute; inset:0; z-index:2;
+    display:flex; align-items:flex-start; justify-content:center; padding-top:11%;
+    font-size:26px; font-weight:700; color:rgba(255,255,255,.34);
+  }
+
+  button, input, summary{touch-action:manipulation}
+
+  /* ---------- 按钮提示（GTS-39 · ADR-0020） ----------
+   * 鼠标停在按钮上弹出来的那条小字：左边一句说明，右边可选的键位徽章。
+   * 徽章上的键来自 js/hotkeys.mjs 那张键位表 —— 提示不会写出按了没反应的键。 */
+  .tipbox{
+    position:fixed; z-index:90;            /* 比结算浮层(80)还高，别被盖住 */
+    display:flex; align-items:center; gap:8px;
+    max-width:min(320px, 88vw); box-sizing:border-box;
+    padding:6px 10px; border-radius:9px;
+    background:var(--surface); border:1px solid var(--ring);
+    color:var(--ink); font-size:12px; line-height:1.45;
+    box-shadow:var(--shadow);
+    pointer-events:none;
+  }
+  /* display:flex 会盖掉浏览器默认的 [hidden]{display:none} ——
+     不写这条，提示框藏了属性也还杵在屏幕上（鼠标移开不消失就是这么来的）。 */
+  .tipbox[hidden]{display:none}
+  .tip-text{min-width:0}
+  .tip-key{
+    flex:none; white-space:nowrap;
+    padding:1px 6px; border-radius:5px;
+    background:var(--accent-soft); border:1px solid var(--accent-line);
+    color:var(--accent); font-size:11px;
+  }
+  /* 给读屏用的那份文字：视觉上藏起来，但不能 display:none（那样就不在无障碍树里了） */
+  .tip-descs{
+    position:absolute; width:1px; height:1px; margin:-1px; padding:0; border:0;
+    overflow:hidden; clip:rect(0 0 0 0); clip-path:inset(50%); white-space:nowrap;
+  }
+
+  @media (max-width:760px){
+    body{
+      padding-top:12px; padding-bottom:26px;
+      padding-left:max(12px, env(safe-area-inset-left));
+      padding-right:max(12px, env(safe-area-inset-right));
+    }
+    .deck{grid-template-columns:1fr; gap:20px; padding:20px 16px 22px; border-radius:20px; box-shadow:var(--shadow)}
+    .title{font-size:26px; margin-top:12px}
+    .artist{font-size:16px}
+    .stage{max-width:min(290px,70vw); margin:0 auto; width:100%}
+    .topbar{padding:10px 0 6px; margin-top:-10px; margin-bottom:10px; gap:8px}
+    .srcswitch{margin-bottom:0}
+    .srcswitch button{padding:9px 18px; font-size:14px}
+    .mode .modedesc{font-size:11px}
+    .title{margin-top:10px}
+    .fields{gap:10px; margin:14px 0 14px}
+    .field{flex:1 1 140px; padding:10px 12px 11px}
+    .field .hintline{font-size:10.5px}
+    .actions{gap:12px}
+    .play{width:60px; height:60px; font-size:22px}
+    .next{padding:14px 20px; font-size:15px}
+    .timeline{margin-top:18px}
+    .tl-labels{font-size:11px}
+    .settings{margin-top:14px}
+    /* iOS 会把小于 16px 的输入框聚焦时放大页面 */
+    .settings-body input{font-size:16px; padding:11px 12px; min-width:0}
+    .settings-body button{padding:11px 16px; font-size:14px}
+    .settings-body input.wide{flex:1 1 100%}
+  }
+
+  @media (max-width:380px){
+    .title{font-size:23px}
+    .mm-ss input,#dur{font-size:24px}
+    .mm-ss input{width:40px}
+    #start{width:88px; font-size:24px}
+  }
+
+  /* 横屏：把唱片压小，保证一屏能看到标题和控件 */
+  @media (max-height:520px) and (orientation:landscape){
+    body{padding-top:10px; padding-bottom:10px}
+    .deck{width:min(820px,100%); padding:16px 18px; gap:20px}
+    .stage{max-width:min(46vh,320px); margin:0 auto}
+    .title{font-size:22px}
+    .fields{margin:12px 0 12px}
+  }
+
+  /* 触摸设备：去掉 hover 位移，别让手指点到时按钮乱跳 */
+  @media (hover:none){
+    .play:hover{transform:none; filter:none}
+    .next:hover{border-color:var(--ring-strong); background:var(--field)}
+    .settings-body button:hover{background:var(--accent-soft)}
+    .srcswitch button:hover{color:var(--muted)}
+    .srcswitch button.on:hover{color:var(--accent)}
+  }
+
+  /* ---------- 报错（ADR-0022）：歌名容器右上角的图标钮 + 弹窗 ---------- */
+  /* 歌名容器：单机模式包住歌名 / 歌手 / 专辑；在线模式用 .mid-info（那边另有一条 position:relative） */
+  .songinfo{ position:relative; }
+  /* 右上角那一排图标小按钮（暂停副歌 / 报错） */
+  .songtools{ position:absolute; top:0; right:0; display:flex; gap:2px; align-items:center; }
+  .songtools .iconbtn{ color:var(--muted); }
+  .songtools .iconbtn:hover{ color:var(--ink); background:rgba(255,255,255,.06); }
+
+  /* 弹窗：在线模式的报错窗、单机模式的报错窗 / 纠错列表 / 处理表单，都用这一套 */
+  .corr{ position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; padding:20px; background:rgba(10,8,7,.72); }
+  .corr[hidden]{ display:none; }
+  /* 卡片是竖排：头（标题 + 关闭钮）固定在顶上，只有身子滚动 —— 关闭钮永远在右上角 */
+  .corr-card{ width:min(520px,100%); max-height:86vh; display:flex; flex-direction:column; overflow:hidden; background:linear-gradient(180deg,var(--panel),var(--panel-2)); border:1px solid var(--ring); border-radius:16px; padding:14px 16px 12px; box-shadow:0 30px 70px rgba(0,0,0,.55); }
+  .corr-head{ flex:0 0 auto; display:flex; align-items:center; gap:10px; }
+  .corr-head-l{ flex:1; min-width:0; display:flex; align-items:baseline; gap:10px; }
+  .corr-h1{ margin:0; font-size:16px; font-weight:700; color:var(--ink); }
+  .corr-ctx{ flex:1; min-width:0; font-size:12px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .corr-x{ flex:0 0 auto; width:28px; height:28px; margin:-4px -6px 0 0; border-radius:8px; border:0; background:transparent; color:var(--muted); cursor:pointer; font-size:16px; line-height:1; }
+  .corr-x:hover{ color:var(--ink); background:rgba(255,255,255,.06); }
+  .corr-body{ flex:1 1 auto; min-height:0; overflow:auto; margin:14px 0 10px; display:flex; flex-direction:column; gap:8px; }
+  .corr-foot{ flex:0 0 auto; }
+  .corr-item{ display:flex; align-items:center; gap:9px; font-size:14px; color:var(--ink); cursor:pointer; }
+  .corr-chk{ width:18px; height:18px; accent-color:var(--accent); }
+  /* 输入框字号 ≥16px：安卓聚焦小于 16px 的输入框会把整页放大（见 MEMORY 的安卓教训） */
+  .corr-note{ font-size:16px; padding:9px 11px; border-radius:9px; border:1px solid var(--ring); background:rgba(0,0,0,.22); color:var(--ink); }
+  .corr-note[hidden]{ display:none; }
+  .corr-err{ min-height:16px; color:#e08a7a; font-size:12px; }
+  .corr-btns{ display:flex; justify-content:flex-end; gap:8px; }
+  .corr-btn{ padding:9px 15px; border-radius:10px; border:1px solid var(--ring); background:transparent; color:var(--ink); cursor:pointer; font-family:inherit; font-size:14px; }
+  .corr-btn.primary{ background:var(--accent); border-color:var(--accent); color:#201811; font-weight:600; }
+  .corr-btn.primary:disabled{ opacity:.6; cursor:default; }
+  /* 排在行首那颗（处理窗里的「忽略」）：跟右边的取消/保存分开，别点错 */
+  .corr-btn.left{ margin-right:auto; }
+  .corr-table{ width:100%; border-collapse:collapse; font-size:13px; }
+  .corr-table th, .corr-table td{ text-align:left; padding:7px 8px; border-bottom:1px solid var(--hair); vertical-align:top; }
+  .corr-table th{ color:var(--muted); font-weight:500; font-size:12px; }
+  .corr-notes{ color:var(--muted); }
+  .corr-none{ color:var(--muted); text-align:center !important; padding:14px 8px !important; }
+  /* .corr-ctx 的 nowrap 会传下来，路径要能折行才看得到全 */
+  .corr-rel{ font-size:12px; color:var(--muted); word-break:break-all; white-space:normal; }
+  .corr-form{ display:flex; flex-direction:column; gap:10px; }
+  .corr-fwrap{ display:flex; flex-direction:column; gap:3px; }
+  .corr-f{ display:flex; align-items:center; gap:9px; }
+  .corr-fl{ flex:0 0 76px; font-size:13px; color:var(--muted); }
+  .corr-in{ flex:1; min-width:0; font-size:16px; padding:8px 10px; border-radius:9px; border:1px solid var(--ring); background:rgba(0,0,0,.22); color:var(--ink); }
+  .corr-fnote{ font-size:11.5px; color:var(--muted); padding-left:85px; }
+
+  /* ---------- 版本号与更新记录（ADR-0027）---------- */
+  /* 页脚一行：三个页面都有。单机页在 .deck 里占满一整行，房间页在内容流末尾。 */
+  .deck{ row-gap:16px; }   /* 页脚那一行跟内容贴得近一点（列与列之间还是 38px） */
+  .pagefoot{ grid-column:1 / -1; display:flex; align-items:center; justify-content:flex-end; gap:8px; padding-top:10px; }
+  /* 版本号本身是颗按钮：点开就是全部更新记录（不描边，悬停才浮出底色） */
+  .verwrap{ position:relative; display:inline-flex; align-items:center; }
+  .verchip{ padding:4px 11px; border-radius:999px; border:0; background:transparent; color:var(--muted); font-family:inherit; font-size:12px; letter-spacing:.3px; cursor:pointer; }
+  .verchip:hover{ color:var(--ink); background:var(--field); }
+  /* 「有新版」角标：版本号右上角的一颗小 ✨（房间页才挂）。
+     纯装饰：不点、没提示 ⇒ pointer-events:none，免得它挡住旁边版本号那颗钮的点击。
+     位置贴着版本号的字（不是按钮的边缘）：文字右边本来就有一格内边距，
+     角标往那一格里挪一点、再往下压一点，就像挂在字肩上。 */
+  .verbadge{ position:absolute; top:0; right:0; padding:0; border:0; background:none; color:var(--accent); font-size:12px; line-height:1; pointer-events:none; }
+  .verbadge[hidden]{ display:none; }
+  /* GitHub 图标钮：页脚里版本号右边那颗，图标是官方的猫（currentColor，跟主题走） */
+  .vergh{ display:inline-flex; align-items:center; justify-content:center; width:26px; height:26px; border-radius:8px; color:var(--muted); text-decoration:none; }
+  .vergh:hover{ color:var(--ink); background:var(--field); }
+  .vergh svg{ width:16px; height:16px; display:block; fill:currentColor; }
+
+  /* 更新记录弹层：外壳借 .corr 那一套，内容用 .rel-* */
+  .rel-card{ width:min(620px,100%); }
+  .rel-body{ gap:0; }
+  .rel-rel{ margin:0 0 20px; }
+  .rel-rel:last-child{ margin-bottom:0; }
+  .rel-h3{ margin:0 0 6px; display:flex; align-items:baseline; gap:9px; font-size:15px; font-weight:700; color:var(--ink); }
+  .rel-v{ color:var(--accent); }
+  .rel-date{ font-size:12px; font-weight:400; color:var(--muted); }
+  .rel-sum{ margin:0 0 12px; font-size:13px; line-height:1.6; color:var(--muted); }
+  .rel-gt{ margin:14px 0 6px; font-size:12px; font-weight:600; letter-spacing:.4px; color:var(--muted); }
+  .rel-items{ margin:0; padding-left:18px; display:flex; flex-direction:column; gap:5px; }
+  .rel-item{ font-size:13px; line-height:1.55; color:var(--ink); }
+  .rel-issue{ margin-left:6px; font-size:12px; color:var(--accent); text-decoration:none; }
+  .rel-issue:hover{ text-decoration:underline; }
+  .rel-foot{ display:flex; justify-content:flex-end; gap:8px; }

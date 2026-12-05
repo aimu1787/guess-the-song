@@ -1,0 +1,54 @@
+name: CI
+
+# 最小 CI：只做三件不依赖浏览器、不依赖真实曲库的事 ——
+#   ① 全部 .mjs / .js 过一遍 node --check（语法错当场红）；
+#   ② test/ 下的单元测试跑一遍 node --test（回归当场红）；
+#   ③ 起 serve.mjs 冒烟：首页返回 200 就收工。
+# 页面级与端到端回归不在 CI 里跑（要本机 Edge 与替身曲库），按各 SPEC 的「## 已知限制」人工核对。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 语法检查（node --check）
+        run: |
+          files=$(find . -type f \( -name '*.mjs' -o -name '*.js' \) -not -path './.git/*' | sort)
+          echo "检查 $(( $(printf '%s\n' "$files" | wc -l) )) 个文件"
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            node --check "$f"
+          done <<< "$files"
+
+      - name: 单元测试（node --test）
+        run: node --test test/*.test.mjs
+
+      - name: 服务冒烟（首页返回 200）
+        env:
+          PORT: '8765'
+          HOST: '127.0.0.1'
+          DB_PATH: ${{ runner.temp }}/guess-the-song.db
+        run: |
+          node serve.mjs &
+          server_pid=$!
+          for i in $(seq 1 30); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/" || true)
+            if [ "$code" = "200" ]; then
+              echo "首页返回 200（第 ${i} 次探测）"
+              kill "$server_pid" 2>/dev/null || true
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::服务 30 秒内没返回 200"
+          kill "$server_pid" 2>/dev/null || true
+          exit 1

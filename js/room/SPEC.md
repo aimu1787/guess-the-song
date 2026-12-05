@@ -1,0 +1,232 @@
+---
+id: guess-the-song-room
+type: module-design
+status: active
+title: 房间状态机（js/room）
+parent: guess-the-song-goal
+tags: [state-machine, snapshot, idempotency]
+---
+
+# 房间状态机（js/room）
+
+本文件拥有 Node 进程内房间状态机（`js/room/**`，含门面 `js/room.mjs`）的契约；它放在 `js/` 目录下，只是为了让协议常量与浏览器侧共用同一份文件 —— 它不在浏览器里跑。
+本文档引用的代码位置实测于 `e2a794d` 树（建房即落盘修复 `ec886e5` 之后重锚）。
+
+## 职责与边界
+
+房间的全部规则都在这里：建房、进出、准备、拍卖、选起点、猜歌、分段、副歌、结算、重播、时钟推进、落盘与广播。它不知道 HTTP 的形状（那是 `server/` 的事），也不生成 HTML。
+
+| 文件 | 职责 |
+|---|---|
+| `types.mjs` | 房间 / 玩家 / 快照的 JSDoc typedef，零运行时 |
+| `state.mjs` | 纯函数族（`addLog` / `durationFor` / `clock` / `other` / `canStart` / `clampInt` …），不做 I/O |
+| `snapshot.mjs` | `snapshot(room, pid)`：房间状态的**唯一出口** |
+| `store.mjs` | `createPersist({store, rooms, makeRoom, snapshot, dav})` → `{roomRecord, broadcast, save, flush, restore, dirty}`；`createSongKeys(store)` → `{songKeyFor}` |
+| `songs.mjs` | `createSongs(ctx)`：选歌、校验曲库、抽歌、副歌与歌长缓存、`knownShort` 谓词 |
+| `game.mjs` | `createGame(ctx)`：`startGame` / `advanceToNextSong` |
+| `flow.mjs` | `createFlow(ctx)`：`join` / `leave` / 单排分段 / 竞拍 / 选起点 / 转副歌 |
+| `actions-lobby.mjs` `actions-ready.mjs` `actions-play.mjs` | 三个 action 族，就地装配（`js/room/router.mjs:22-24`） |
+| `router.mjs` | `createRouter(ctx)` → `{handle}`：建房 / 查房 / SSE / 分发表 / `json` / 统一落盘 |
+| `clock.mjs` | `createClock(ctx)` → `{tick(room, now)}`：单个房间这一轮该做什么 |
+
+**`ctx` 是唯一的跨模块注入通道**（`js/room.mjs:99` 起），成员清单固定：`rooms`、`store`、`dav`、`snapshot`、`save`、`broadcast`、`dirty`、`flush`、`restore`、`makeRoom`、`songKeyFor`、`durationFor`、`clock`、`caches`（`{chorusCache, durationCache}`）、`songs`、`flow`、`game`。**不许私自往 `ctx` 上加成员**（三个 action 族就是刻意不进 `ctx` 的：它们需要什么就从 `ctx` 里就地装配）。
+（注：`js/room.mjs:96` 的注释把成员清单指向架构 SPEC 的旧位置 —— 那已经随 2026-12 文档瘦身删除；**现行权威清单是本节**。）
+
+边界：
+
+- 不 import `server/**`；不碰 DOM / `window` / `fetch`；不直接读写文件或数据库（落盘只经注入的 `store`）。
+- 装配顺序固定：`ctx → songs → flow → game → router → clock`（`js/room.mjs:126-133`）。`clock` 只读 `ctx.flow` / `ctx.game` / `ctx.songs`，不往 `ctx` 加成员。
+- 时钟：门面每轮取一次 `Date.now()` 传进 `clock.tick(room, now)`（`js/room.mjs:138-141`）；`js/room/clock.mjs` 内部判定只用入参 `now`。其它 action 直接调 `Date.now()` —— 这一层**没有**统一时钟抽象，别擅自引入，否则测试的假时钟会失效。
+- 纯 helper 从 `js/room/state.mjs` 直接 import，不经 `ctx`。
+
+## 对外接口
+
+门面 `js/room.mjs` 的导出面（名字逐字不变）：
+
+```js
+export * from './room-protocol.mjs'                 // js/room.mjs:32 —— 21 个规则常量
+export function judgeGuess(guess, title, artist)    // js/room.mjs:45 —— 猜对判定（归一化 + 必须写全）
+export function createRoomStore(dav, store = null)  // js/room.mjs:64
+```
+
+`createRoomStore` 返回 9 个键（`js/room.mjs:151`）：`{ rooms, handle, tick, snapshot, judgeGuess, restore, flush, getRoom, note }`。
+
+- `handle(req, res)`：`/api/room` 族与 SSE 的入口，由 `server/rooms-http.mjs` 转进来。**建房分支**（`/api/room` 本体，`js/room/router.mjs:63`）非 POST → 405 `{"error":"只能用 POST"}`；房间级路由（`/api/room/<id>/<action>`）**不校验 method**，`GET …/state` 是既有一等用法（冷启动恢复、多个门禁脚本都这么读，别改成 POST）；房间不存在 404；未知 `action` 404；其余进 `ACTION_TABLE`。
+- `tick()`：每房间走一轮时钟；只在真的改了房间状态时落盘（门面里那一次 `ctx.save`，`js/room.mjs:140`）。
+- `snapshot(room, pid)`：唯一出口，冻结面见本文件「## 不变量」第 1 条。
+- `getRoom(id)`：第 8 键（`rooms` 仍在，别删）。
+- `note(roomId, text, cls = 'ok')`：第 9 键（ADR-0022）。**系统往房间里记一行日志**（纠错通知用）：房间里加一条日志并落盘 + 广播，房间不存在 ⇒ 返回 `false`。它不是 action（纠错报告不进房间状态，加 action 会破「22 个 `msg.action` 字面值不变」那条不变量）；它是第 4 个能改房间状态的入口 ⇒ 落盘点也变成四处（见不变量 6）。
+- `rooms`：门面内部那个 `Map`，只给测试直接读。
+
+`ACTION_TABLE`（`js/room/router.mjs:26`）是 22 条分发表，键 = `msg.action` 字面值，**逐字不变**（C 层已批准 `team` → `side` 这一次改名，**action 段 URL 随之同改** —— action 段就是这个字面值本身、不是路由路径；例外说明见架构 SPEC「更名契约」的 7.3「C 层改名映射表 · 对外契约（breaking）」（架构 SPEC 未收录在本仓），本节不另立口径）：
+
+`join` `leave` `side` `rename` `start` `check` `bid` `duration` `duration-solo`（大厅族）· `loaded` `replay` `giveup` `claim` `cancel-countdown`（准备族）· `guess` `ready` `songs` `chat` `state` `chorus` `rematch` `debug`（对局族）
+
+每个 action 的形状是 `async (ctx, room, msg) => { status, body, changed }`。**action 自己不落盘**（不调 `save`），落盘由 `router` 统一做。
+
+## 不变量
+
+1. **快照字段集合冻结、唯一出口**：`snapshot(room, pid)` 是房间状态对外的唯一形状；字段只许加。字段族、防作弊规则（未揭底时 `song` 恒为 `null`）与冻结清单的维护流程见架构 SPEC「快照冻结面」一节（该节未收录在本仓）。
+2. **常量单点**：规则常量在 `js/room-protocol.mjs`，门面用 `export *` 转出；本模块不另造字面量。
+3. **一次操作至多 1 次全量快照推送**：`changed` 为真的 action 只落盘（并广播）一次。此前的「claim 之后不广播」正是这条被破的后果 —— 页面卡在 `claiming` 等一个永远不来的快照。
+4. **先落盘、后响应**：`router` 的顺序是 `const r = await fn(...)`（`js/room/router.mjs:140`）→ `if (r.changed) ctx.save(room)`（`:143`）→ 写响应 `json(res, r.status, r.body)`（`:144`）。反过来的话，客户端可能拿着「已生效」的响应去读还没落盘的状态。**建房分支同样先落盘、后响应**：`ctx.save(room)`（`js/room/router.mjs:105`）在 `json(res, 200, {…})`（`:106`）之前 —— 建房响应一返回，这个房间就已经在待落盘集合里（见不变量 12）。
+5. **`changed` 是 path-precise 的**：它表示「这一条路径原来有没有 `save(room)`」，不是「有没有改到房间对象」。恒 `true` 会把广播与落盘翻倍（历史缺陷 D1），恒 `false` 会丢落盘。
+6. **落盘唯一实现、调用点恰好四处**：`ctx.save` 的实现只有 `js/room/store.mjs` 的 `createPersist`（`broadcast(room)` + `dirty.add(room.id)`）。`js/` 里 `ctx.save` 调用点**恰好四处**，逐个列明：
+   - **建房分支**（`js/room/router.mjs:115`）：`POST /api/room` 把房间建好、房主入座之后落一次 —— 触发条件不是 `changed`，是「这间房刚出生」（见不变量 12）；
+   - **统一落盘点**：`ACTION_TABLE` 分发的 action 返回 `changed` 为真时落一次（`js/room/router.mjs:153`）；
+   - **门面 tick**（`js/room.mjs:142`）：`clock.tick(room, now)` 说这一轮确实改了房间时落一次。
+   - **系统记一行**（`js/room/router.mjs:165`，ADR-0022 新增）：`note(roomId, text, cls)` 在房间里加一条日志（纠错通知）后落一次。
+   为什么恰好四处：能改房间状态的入口只有「建房 / action / 时钟 / 系统记一行」四个，`save` 一律收在入口层（这一支做完、结果已知之后再落），`js/room/actions-*.mjs` 与 `js/room/clock.mjs` 内部一处都不许有 —— 四处 = 四个入口，不是巧合。**再新增第五处仍需改契约**（与往 `ctx` 加成员一样，同提交改本节）：这条约束的意图是落盘点少且可枚举，每多一处就多一组「谁先谁后、会不会双写」要论证。机械核对：`grep -rn "ctx\.save(" js --include='*.mjs'` 的命中只许是上面这四行（注释与文档里出现字样不算调用点）。
+7. **`leave` 的次序**：`rooms.delete` → `dirty.delete` → `store.deleteRoom` → `save`（`js/room/flow.mjs:88-93`）。次序变了会留下幽灵房间或重复落盘。
+8. **22 个 `msg.action` 字面值的个数不变**（见上节；C 层已批准 `team` → `side` 改名）；加 action 要同时改 `ACTION_TABLE` 与对应 action 族。
+9. **时钟分支逐字保留**：`js/room/clock.mjs` 里各阶段的条件与先后顺序不许「统一」（提前结算、晚切阶段都会改玩家可见的计时）。
+10. **`ctx` 不开放**：模块需要协作就加参数，不往 `ctx` 挂临时字段；`ctx` 成员清单变了要同提交改本节。
+11. **本模块不承载传输层**：HTTP 状态码与响应体由 action 返回 `{status, body}` 决定，`server/` 只搬运；反过来 `server/` 也不许直接改房间对象。
+12. **建房即落盘**：`POST /api/room` 成功返回后，该房间必须已经进入待落盘集合（`ctx.save` 已经调过）；否则 `flush()` 永远写不到它，一重启就丢。房主是唯一成员时尤其容易漏 —— 建完房可能再也不会有 `changed` 为真的动作来触发统一落盘点。判据（冷启动实测口径）：建房 → 正常停服（SIGTERM）→ 同一 `DB_PATH` 重启 → 该房间的 `state` 仍是 200，而不是「房间不存在（可能服务重启了）」。先落盘后响应见不变量 4。**目前没有机械护栏**：这条冷启动口径还没写成回归断言，动建房分支的人得自己按上面的判据冷启动验一遍。
+13. **猜歌时长是房间的属性、房建时定死**（ADR-0023）：房间带一个时长档位名（`room.tempo`，`short` | `mid` | `long`），题长（`room.roundMs`）与段长（`room.segmentMs`）由服务端查表得出（`js/room-protocol.mjs` 的 `SOLO_TEMPOS`），**客户端只送档位名、不送数字**（两端各留一份口径就会漂）。档位在 `makeRoom()` 里定好就**不再变** —— 进房后没有「换档位」这个动作。**练习模式不是档位**，是一个独立标记（`room.practice`）：认出「这是练习房」只有一个地方 —— `js/room/state.mjs` 的 `isPractice(room)`；别处别自己判 `room.tempo === 'practice'`（那个值已经退休了）。**练习房也是一局**：它照建房时选的那一档来（练习与普通房在时长上没差别，差别在玩法），只是没有首数上限、不计分不结算。旧落盘记录里的 `'normal'` / `'practice'` 由 `restoreTempo()` 翻译成新的档位 + 标记（老房保留原来的 60 秒）。
+14. **纠错不进房间状态**（ADR-0022）：客人报的「这首歌的歌手不对」这类内容**不落在房间对象里** —— 它进 SQLite 的 `song_corrections` 表（收件箱），房间里只留一行日志（`note()`）。理由：报告里有歌名，而猜歌阶段不揭底（不变量 1）⇒ 报告进快照就是剧透；而且房间一关报告就没了，主人得在房间里当场处理。加 action 破不变量 8，加字段破不变量 1 ⇒ 只能走独立路由（`server/SPEC.md`「纠错面」）。
+
+## 落盘记录键集合
+
+落盘记录（`js/room/store.mjs` 的 `roomRecord()` 写进 sqlite `rooms.json` 的那个对象）的键集合是冻结面——少一个字段就是静默丢数据；本节是唯一权威源（别处不抄第二份字面量），改清单 = 改本节。
+
+- 键集合：
+
+  `id` `mode` `phase` `updatedAt` `createdAt` `ownerId` `debug` `totalSongs` `soloDur` `tempo` `practice` `sides` `players` `score` `playerScores` `playerTimes` `solvedCount` `songIndex` `usedSongs` `songs` `library` `davState` `davCfg` `nameOrder` `chat` `log`
+
+  `tempo` 是猜歌时长档位（`short` | `mid` | `long`）—— 题长与段长**不落盘**：它们由档位推出来，重启时 `makeRoom({tempo})` 会重新算（落两份就多一份可能对不上的真相）。旧记录里的 `'normal'` / `'practice'` 由 `restoreTempo()` 翻译（`'normal'` ⇒ 长档 60 秒、保持老房间的节奏；`'practice'` ⇒ 短档 + 练习标记）。
+
+  `practice`：练习模式标记（true / false，ADR-0023）—— 练习房是「一个人、直接开赛、不计分不结算、没有首数上限」，跟时长档位是两回事；它必须落盘，否则重启后老练习房会变成普通房。
+
+  `playerTimes`：pid → **总用时**（这个玩家整局里答对那几回的**猜对用时**之和，毫秒）。跟 `playerScores` 一起存 —— 同分时排先后靠它（ADR-0014）；不存的话服务重启后同分的人先后会变。
+
+## 阶段与时钟
+
+阶段集合：`lobby → bidding → claiming → guessing → chorus → done`（猜歌权转移时回到 `guessing` 并换队）。单排没有 `bidding` / `claiming`：`lobby → starting → guessing → chorus → …`，`starting` 只属单排（`js/room/game.mjs:50`），拍卖开局倒计时期间阶段仍是 `bidding`（`js/room/game.mjs:56-59`）。
+
+- **时钟粒度**：`serve.mjs` 每 400ms 调一次 `tick()`（`setInterval(...).unref()`）；门面每轮只取一次 `Date.now()` 传进 `clock.tick(room, now)`。
+- **各阶段时限**：拍卖每队 10 秒（`BID_WINDOW_MS`）、选起点 30 秒、猜歌 60 秒；单排一题多长、每段多长**跟着房间的猜歌时长档位走**（`SOLO_TEMPOS`：短档 30 秒 / 10 秒，中档 45 秒 / 15 秒，长档 60 秒 / 20 秒；练习房照建房时选的那一档来；**段数不写死** —— 由「题长 ÷ 段长」推出来，`js/room/state.mjs` 的 `segmentCount(room)`）。
+- **开赛倒计时** `COUNTDOWN_MS = 3000`：开赛前（`room.countdownUntil`）与换下一首前（`room.nextSongAt`）各一次，两处都能被 `cancel-countdown` 撤回 —— 开赛前那次退回 `lobby` 并把这首歌的痕迹与 `loaded` 清掉、**只删自己那一个 `ready`**（别人的「已准备 ✓」是他们自己点出来的），换下一首那次只清 `nextSongAt` 和自己的 `ready`。`startGame()` 不清 `ready`，`beginSoloGuessing()` 才清。
+- **单排开播时刻**：`beginSoloGuessing()` 定 `segmentAt = guessStartAt`、`nextSegmentAt = segmentAt + 本房的段长`；`guessStartAt = countdownUntil`（音频在倒计时里已装好，不再多留缓冲，否则顶栏计时会少几秒），`guessDeadline = guessStartAt + 本房的题长`（`room.roundMs`）。**第一段的歌内起点用倒计时里已经定好的那个**（见下面「第一段的起点在开场倒计时里就定好」；没定才当场抽）。只有 `resegmentSolo()` 当场换段时留 `SOLO_SWITCH_LEAD_MS = 600`。`tick()` 到点调 `nextSoloSegment()` 广播新 `segmentAt`。**客户端在片段模式下要按新起点重新取那一段**（片段 URL 带歌内起点，换段就是换地址；整首模式才只是 seek 到新位置）—— 旧文档写的「客户端不重新加载音频，按服务器时刻直接 seek」只对整首模式成立。**下一段的起点由服务端提前定好**：本段开始时就用 `randomStartSec(room.songDuration)` 算出下一段的歌内起点，随快照字段 `nextStartAt` 下发；`nextSoloSegment()` 到点**直接采用已算好的 `nextStartAt`**，不再当场随机（理由见 `docs/adr/0001-server-decides-next-segment-start.md`）。
+- **下一段的起点（`nextStartAt`）**：快照字段。`null` = 没有下一段（已是最后一段）；`0` = 下一段存在但起点待定（歌长还不知道 —— `randomStartSec(0)` 返回 0）；其它 = 下一段的歌内起点（秒）。服务端在**本段开始时**算好并下发（见「单排开播时刻」），到点只推进、不重随机；`resegmentSolo()`（歌长读出来时当场换段）连当前段与下一段的起点一起重算，快照一变客户端就要丢弃按旧起点预取的字节、重新预取。客户端据此**预取**下一段（`js/room-page/SPEC.md`「片段模式（客户端义务）」G7 / G8）。不落盘（与 `segmentAt` / `nextSegmentAt` 同理）。
+- **进副歌 = 这一题没有下一段了**（ADR-0012）：`toChorus()` 改相位的同时把「下一段」撒手 —— `room.nextSegmentAt = 0`、`room.nextStartAt = null`（快照里 `nextSegmentAt = 0` / `nextStartAt = null`，与「没有下一段」那两种形状对上）。**这一题的历史不动**（`segmentIndex` / `segmentAt` / `guessDeadline` 都留着 —— 结算与回放还要用）。客户端手上那份「还在切段」的旧快照就靠这两个字段作废：**不撒手 ⇒ 客户端到点照样切段 ⇒ 正在放的副歌被换成预取的那一段**（歌名变「？？？」、封面被清），点「进入下一首」还会因为播放 key 对不上而重装一次副歌（片段与封面各多取一次）。所以撒手这一对字段是进副歌这件事的一部分，不是可选项。
+- **第一段的起点在开场倒计时里就定好**（ADR-0004）：单排 `pickSong()` 之后（`js/room/game.mjs`）与客户端报上歌长时（`case 'duration'`，`js/room/actions-lobby.mjs`）调 `prepareSoloSegments(room)` —— 歌长已知就抽好第一段的歌内起点（`room.startAt`）、本段时长（`room.dur = room.soloDur`）与下一段的起点（`room.nextStartAt`），随快照下发。**客户端因此能在倒计时里就把第一段的字节取回来** —— 开播那一刻不再现取（现取要等服务端现切，弱网下就是「60 秒开播卡 3 秒」）。歌长还不知道时：`startAt = 0`（待定）、`nextStartAt = 0`（待定，**不是**「没有下一段」）；`beginSoloGuessing()` 用已经定好的 `room.startAt`（没定才当场抽），并把 `nextStartAt` 从「待定」升级成真起点。**已经定好的起点不被后来的 `/duration` 改掉** —— 客户端可能已经按它预取过，改了那份预取就白下了（`resegmentSolo()` 只在正式猜歌中才换段）。**歌长从哪来**：服务端自己拿（info 缓存 → ffprobe 探测，见「抽歌、文件名次序与歌曲标识」里的「服务端自己拿歌长」）⇒ 抽到歌之后第一次 `prepareSoloSegments(room)` 就已经定好起点 ⇒ **倒计时里的第一份快照就带 `startAt > 0`**；只有歌长完全拿不到时（没装 ffprobe、探测超时、标签与侧车都没有）才是 `startAt = 0`（待定），客户端问一次 `?info=1`、服务端从 0:00 开播（ADR-0007 的第 ① 条不变）。
+- **切进一首歌先空 1 秒**：`PLAY_GAP_MS = 1000`，`beginSoloGuessing()` / `beginGuessing()` 把 `guessStartAt` 定在切到猜歌之后 1 秒（那 1 秒不计时），客户端按 `guessStartAt - skew` 等那一刻出声（`skew` = 两端时钟差，客户端在**快照到达时**量一次就固定住 —— 见 `docs/adr/0008-fix-the-clock-skew-once.md`；拿一份旧快照现算会把起播时刻推到 20 秒之后）。只在换到一首歌的第一次播放留（单排每 20 秒换段那次不留，否则节奏会断）；顶栏剩余秒数夹到本轮时长以内（不出现 01:01）。
+- **开题加载门**：单排 `tick()` 的 `starting` 分支 = `(countdownOver && onlineLoadedAll(room)) || now >= room.startDeadline`；`SOLO_START_WAIT_MS = 60000` 只是「有人压根不报加载」的兜底。歌长读不出来（VBR mp3 无头、假曲库）不再白等：先从 0:00 放，等 `/duration` 报上来再由 `resegmentSolo()` 换随机片段。页面的「加载好」由 `waitCanPlay(ms = 45000)`（`audio.readyState >= 2`）决定，报完才 `reportLoaded`；「还有几个人没报加载」（`loadingLeft`）是给页面看的同一个口径；歌长由 `syncDurBadge()` 在 250ms 的 tick 里补报（`wholeCache` 里整首字节可用 `durationOfCached(src)` 直接解码量，VBR 的 `<audio>.duration` 是 NaN）。
+- **「下一首准备好了」≠「这一首加载好了」**（单排）：`advanceToNextSong()` 里那句「上一首的副歌阶段已经报过加载好了，就不用再报一遍」只对**拍卖模式**成立（那时候客户端真的把下一首的音频取到手了）。**单排模式不带走**：那时客户端只拿到了这一首的**信息**（歌长、副歌起点），真正要播的第一段要等服务端把起点定好才取得到（ADR-0004）。把「准备好了」当「加载好了」⇒ 开播那一刻有人手里还没有那一段 ⇒ 只有他一个人迟到，而这一局的规矩是「所有人同一刻听同一段」。单排的开播门等的是各端在倒计时里报上来的「加载好」（客户端真把第一段取到手才报）。ADR-0005。
+- **起算点按「真的能出声」重算**：`case 'loaded'` 里若这一轮还没人答对 / 放弃、**这一轮该等的人**刚凑齐、`Date.now() < guessDeadline`，就把 `guessStartAt / guessDeadline / segmentAt / nextSegmentAt` 整轮挪到「现在 + `PLAY_GAP_MS`」（日志「这首总算加载好了，这一轮从这一刻起算」）。这一挪只动墙钟时刻：**歌内起点不动** —— 当前段与下一段听的是同一首歌里的同一处，不因起算点挪动而重随机。**「这一轮该等的人」= 开播那一刻在房里、在线的人**（`beginSoloGuessing()` 记进 `room.roundWaitIds`，不落盘；ADR-0018）—— **中途加入的人不在其中**：他不欠这一轮的账，他到了也不许把整轮倒计时推回起点（那会让所有人陪他从 60 秒重来）。**不是「房里在线的都到齐了」** —— 判据写成 `onlineLoadedAll` 的话，新玩家一进门就等于把「齐了」打回 false、他一报加载就等于「凑齐」⇒ 每一轮都会被后来的人重置一次（ADR-0018）。判据用 `roundWaiters(room)`（`js/room/state.mjs`：集合里且还在线的那些人）。
+- **换下一首要等取完**：`tick()` 的副歌分支在 `now >= room.nextSongAt` 之后先看 `onlineNextLoadedAll(room)`，没齐就置 `room.awaitingLoad = true` 且**不换歌**（页面显示「正在加载中…」）；只等 `AWAIT_LOAD_MS = 8000`，等不到就先换过去（日志「等太久了，先换下一首，到了再接着加载」），下一首在 `starting` 那道门再等大家加载。任何情况下都不许永远卡在「正在加载中」。`advanceToNextSong()` 与 `cancel-countdown` 都清 `nextLoaded` / `awaitingLoad`。
+- **最后一首**：`isLastSong(room)`（`room.totalSongs > 0 && songIndex + 1 >= totalSongs`）为真时副歌不再等 `songReadyAll`，走 `settleAt = now + COUNTDOWN_MS` → `settled = true`，**阶段一直留在 `chorus`**（页面读 `settled` 把结算浮层盖上去）；副歌前面的歌循环、最后一首只放一遍（`repeat` 谓词对 `lastRound` 为假，`ensureChorusLoop` 对 `lastRound` 直接返回），`#readyBtn` 在 `lastRound` 隐藏。最后一首不预取：`prepareNextSong()` 只在还有下一首时调，`onlineNextLoadedAll()` 那道门一起跳过（否则白下一整首歌、还多建一个 blob）。**练习模式没有首数上限**（`totalSongs = 0`）⇒ `isLastSong()` 恒为假 ⇒ 永远不结算、永远有下一首（这条不许用 `totalSongs = 0` 去表达「没有下一首」—— 那会让 `prepareNextSong()` 永远不被调，客户端预取断裂）。
+- **下一首的段起点（`nextSongStartAt` / `nextSongNextStartAt`）**（ADR-0011）：快照字段，**下一首**（还没换上来的那一首）的第一段与第二段的歌内起点；`0` = 还没定（下一首有多长还不知道）。**下一首有多长知道了就定**（两个来源：服务端自己在后台读那一首的元数据，或客户端在副歌里问 `?info=1` 报上来）⇒ 客户端趁还在副歌里就能把下一首的片段取回来，换歌那一刻直接出声。**起点只定一次**（定过就别改：客户端可能已经按它把字节取回来了，改了那份字节就白下了）。用 `randomStartSec(total)` 算（与服务端定本曲下一段的起点同一把尺子）；**估计值（ffprobe 探出来的）不用来定起点**（ADR-0010：可能偏小 9%）。不落盘（与 `startAt` / `nextStartAt` 同理）。
+- **换歌时沿用备好的起点**（ADR-0011）：`pickSong()` 把备好的起点抓住并带出来（`{ rel, sid, prepared }`），`prepareSoloSegments(room, prepared)` 用它定这一段的起点与时长（客户端就是按这个地址预取的，改了就白下了）；**换歌时段号归零**（`room.segmentIndex = 0`）—— 上一首播到第 3 段时段号是 2，不归零的话新的一首会被当成「已经到最后一段」⇒ 下一段的起点算不出来（`null`）⇒ 客户端在倒计时里取不到下一段，副歌片段因此插到下一段前面、下一段只能等换段那一刻现取（换段有音乐空档）。
+- **下一首提前定下**：当前这一首抽好之后（`pickSong()` 之后）就调 `prepareNextSong(room)`，不等副歌那 3 秒倒计时开始 —— 客户端要趁副歌的几十秒把下一首的片段取回来，就得先知道下一首的歌号与起点。
+- **副歌只等「这一首里的人」**（ADR-0017）：副歌换下一首这道门 = `songReadyAll(room)`（`js/room/state.mjs`）—— **这一首里的人**（报过这一首加载的人：还在 `room.loaded` 里、且还在线的那些）都点了「进入下一首」（答对的人由 `toChorus()` 自动算作点了）才算齐。**中途加入的人不在这一首里**（他没报过这一首的加载 —— 副歌阶段客户端不再预取当前这一首，只预取下一首）⇒ **他不欠这一首的账**：既不该被按钮锁成「加载中…」，也卡不住别人。掉线的人同样不算数（不算「这一首里的人」）。**换歌的 3 秒倒计时一旦开数就走到底** —— 中途加入的人、掉线又回来的人都拦不住它；撤回靠「取消准备」显式把 `room.nextSongAt = 0`（不靠这道门重新变假）。这道门只在**开数之前**把关（`nextSongAt` 还是 0 时），数完之后的「等下一首取下来」（`awaitingLoad`）另有其人（见上面「换下一首要等取完」）。
+- **下一首在倒计时开始时定下**：`songReadyAll(room)` 成立、`nextSongAt = now + 3000` 那一刻，`tick()` 顺手 `prepareNextSong(room)`（`room.nextSongId / nextSongRel` 进快照），`pickSong()` 换歌时复用这套 id / 文件，不再临时抽。
+- **开赛条件（拍卖）**：所有人都准备 + 两队都有人 + 人数最多相差 1 + 曲库连得上，才自动开始 3 秒倒计时；准备随时可点（再点取消），大厅不显示「两队都要有人才能开始」这类提示，**不能开始的原因写在按钮下面**（只写进隐藏状态行看起来像按钮没反应）。建房的人默认已准备（`case 'create'` 里 `room.ready.add(p.id)`，`readyCount` 从 1 开始）；大厅 `/ready` 认 `{ready: true|false}`，**状态没变就什么都不做**（不播准备音、不重开倒计时）；`tick()` 只在 `phase === 'lobby' && !room.countdownUntil` 时 `startGame()`。
+- **单排至少两个人**（`MIN_PLAYERS = 2`）：`canStart()` 的 solo 分支在在线人数不足 2 时返回「房间里只有你一个人，等别人进来才能开始」，`case 'ready'` 把这条当 `waiting` 回给页面，房间停在 `lobby`。**练习模式例外**：它一个人就能开赛（`canStart()` 里 `isPractice(room)` 跳过这道门）。**那条日志的尾巴按模式写**（GTS-43）：写进房间日志的是「都准备好了，但<原因>」—— 拍卖模式再跟一句「，等人数配平了再开始」（那才是拍卖的说法：两队要配平）；**单排模式不带那句**（单排没有队伍，也没有「配平」这回事）。
+
+## 动作语义
+
+`ACTION_TABLE` 的 22 个字面值是契约（见「对外接口」）；每条只写规则与错误码。
+
+- **`join`**：按 `pid` 认人 —— **已经在这个房间里的人刷新页面自动回原房间**，不再问名字、不重复入队，服务端只更新在线状态，**不占第二个位置、不换队、不被别的标签页覆盖**。身份存 sessionStorage（每标签页一份），不能用 localStorage（那是全浏览器共享的）。**响应必须带 `roomId`**（漏了客户端会去开 `/api/room/undefined/events` → 404 → 立刻断开且看不出原因）。**练习房只容一个人**（ADR-0015）：房里已经有人时 `join` 返回 400「这是练习房，已经有人在练了」（对方留在建房页；刷新页面回来走的是 rejoin，不受这条限制）。
+- **`leave`**：清 `ready` / `loaded` / `claimTurnId`；**房主走了把 `room.ownerId` 交给还在房间里的第一个人**（日志「X 成了新房主」）；一个人不剩就 `rooms.delete(room.id)` 并丢掉这个房间的 WebDAV 会话。页面侧**先弹确认框**（用户点「取消」就不走这一步），确认后清 `sessionStorage` 里的房间号与身份并回建房页。
+- **`side`**：进队 / 换队。**第一个进队的人是队长**；队长可改本队队名，队长离开后后面的人依次接任。点队伍按钮**只高亮、不 join**（以前点队伍就进房、再点「加入房间」又 join 一次 → 同名两个身份），真正进房是 `join`。
+- **`rename`**：改队名，改完双方都看到新名字；**输入框正在编辑时不能被状态推送覆盖**（否则改名永远发不出去）。
+- **`start`**：`startGame()` 有进门同步落锁（`js/room/game.mjs:17` 闸门 / `:18` 落锁 / `:64` finally 解锁），第二个并发 `start` 拿到「正在开局，等一下就好」。
+- **`check`**：`verifyLibrary(room)` 真去列一次曲库，结果记 `room.davState`（`status` = ok / empty / error、`count`、`error`）并随快照下发（`state.dav`，**不含任何凭据**）；「开始猜歌」只在 `dav.status === 'ok'` 时可用，点下去服务端**再验一次**，不通过就返回错误（「连不上 WebDAV 曲库：…」「曲库是空的：…」），**不会开出播不出歌的局**。建房（`POST /api/room`）时先建会话并扫一次曲库，连不上 / 0 首 / 没给地址一律报错、房间不建（`makeRoom` 在检查通过之后才调用）。**建房请求体多一个 `tempo`**（`short` | `mid` | `long`；认不出来的当中档；练习房另送 `practice: true`）—— 房建好时档位就定死（不变量 13）。**练习房建完直接开赛**（`startGame()`），不进大厅、不用点「准备」；开不了局就回 400。
+- **`bid`**：见「拍卖与选起点」；开场倒计时没走完（`countdownDone` 为假）拒绝（页面按钮是灰的、下面写「开场倒计时结束才能出价，等一下。」），猜歌权已转出也拒绝。
+- **`duration`** / **`duration-solo`**：`duration` 是页面报歌长 —— 收到与 `songDuration` 差 2 秒以上的值（标签时长常偏短，标签 3:32、真歌 4:14）也当「刚知道」，单排正在猜歌时重新选一段；**但服务端自己探出来的歌长（估计值）被纠正时只改数字、不换段**（`room.songDurationEstimated`）—— 换段会把正在猜的这一段换掉（音乐跳到歌的别处），而探测值差几秒是常事（ADR-0010）。**带 `body.song` 且它等于 `room.nextSongId` 时报的是「下一首」的歌长**（副歌里客户端问下一首的 `?info=1` 就会报上来）⇒ 记 `room.nextSongDuration` 并**顺手定下下一首的段起点**（`nextSongStartAt` / `nextSongNextStartAt`，**只定一次**：定过就别改，客户端可能已经按它预取过字节）。按 `songId` 去重（`reportedDurationFor`），快照里 `songDuration > 0` 时页面跳过不发。`duration-solo` = 建房时设定每首秒数（`clampInt(…, 1, 30, 3)`），大厅与加入页渲染成「难度 X（每首 N 秒）」（难度 易 5 / 中 3 / 难 1，`DIFFICULTY` + `difficultyText()`）。
+- **`songs`**：一局几首（默认拍卖 10、单排 21），**只在建房时设定**；进房后 `case 'songs'` / `case 'duration-solo'` 在单排模式一律 400（「…只能在建房时设定」），大厅只有一行只读「一局 N 首 · 每首 N 秒（房主建房时设定）」。
+- **`loaded`**：按 `body.song` 分流 —— 等于 `nextSongId` 记 `nextLoaded`，否则（空或等于当前 `songId`）记 `loaded`。`pickSong()` 清空 `room.loaded`，快照下发 `loadedCount` / `iLoaded` / `iLoadedNext` / `nextLoadedCount`。`advanceToNextSong()` 把 `nextLoaded` 里的人直接算进 `loaded`（`carried`，放在 `pickSong()` 之后，因为那里会清空 `loaded`）—— 已经取到本机的人不用再报一遍，**每首歌一次，不是每一局一次**。**去重键是 `用途:歌号`**（`cur:` / `next:`，`reportedLoadedFor` 两个页面各一份）：同一个歌号会同时出现在两边（副歌里预取的就是马上要换成的那一首），只按歌号去重会把第二次报告吞掉 → 服务端一直等、页面停在「正在加载中」。
+- **`replay`**：`room.replay = {seq, at, start, len, side, lockUntil}` 广播给所有人，**两个队一起播**（对方的 `maybeReplayTogether(s)` 按 `at` 那一刻开播，唱片动画与进度条跟着走）；客户端还没加载好这一首时记成 `pendingReplay`，`setExternalSong` 完成后再补播，别静悄悄漏掉。单排的「重播这一段」**不请求服务器**（本机 `player.playSegmentAt`）。
+- **`giveup`**：只在 `guessing` 阶段受理；`body.give` 不给就按点击当开关（再点一下收回）。分母 = **还没猜出答案的人数**（单排 `pending = online.filter(p => !soloCorrect.some(x => x.id === p.id))`；拍卖 = `activeSide` 的在线队员），`gave > pending.length / 2` 生效。**单排**过半放弃 → 直接 `chorus`（日志「过半的人放弃了，公布答案」）。**拍卖**：已交过一次权（`room.transferred`）就直接 `chorus`（日志「两队都放弃了，公布答案」），否则 `transferred = true`、`activeSide = other(...)`、进 `claiming` 并 `setClaimTurn()`（与 1 分钟超时交权同一套）；对方队点「放弃」直接 400「这一轮不是你们队猜歌」。`giveUps` 在 `beginGuessing()` / `beginSoloGuessing()` 开头清空，快照下发 `giveUps`，页面自己算 (n/m)，tooltip 分母「过半 = floor(m/2)+1」。**点了放弃的人这一首里不能再猜**（页面锁输入框与「猜」，服务端 `case 'guess'` 也挡一道），收回就放开。单排结束判据 = `need = max(1, 在线人数 - 已点放弃且还没猜对的人数)`。
+- **`claim`**：只有 `room.claimTurnId` 那个人能提交（客户端判 `s.claimTurnId === pid`，服务端也拦）。`setClaimTurn(room, side)` 按**进队顺序**挑人（第一次是队长，之后依次往下），`room.claimSeq[side]` 每定完一次 +1；快照带 `claimTurnId` / `claimTurnName`，顶栏显示「XXX 正在定起点」。一分钟内没确认 → 服务端**随机挑一个起点直接开播**（范围 `[3, 总时长-30]`，时长未知时退回 0）。
+- **`cancel-countdown`**：见「阶段与时钟」；单排分支把 `nextSongAt` 清零、撤掉自己的 `ready`，回到「还差人（或还差加载）」。
+- **`guess`**：单排所有人可猜、拍卖只有正在猜的那一队可猜；判定见「猜歌判定」。日志只写「某某 猜对了，+N 分（用了 x.x 秒）」（`cls: 'ok'`，不写歌名 —— 日志里写歌名等于中途剧透）与「某某 猜「xxx」，不对」（`cls: 'err'`，带 `by`）。猜错的记录由服务端写（以前是 `addChat` 一条「猜《xxx》」，会与本机提示重复）。
+- **`ready`**：大厅开关（状态没变什么都不做）；**副歌里是「进入下一首」的开关**：按「点一下准备、再点一下取消」处理，取消时同时把 `room.nextSongAt = 0` 作废已开数的 3 秒，并记「X 取消了准备，先等一下」。**取消是撤回换歌倒计时的唯一办法**（倒计时开数后不会自己停，ADR-0017）。两种模式共用。
+- **`chat`**：聊天只记人和房间的事；唱机播报不进聊天（客户端 `PLAYBACK_NOISE` 过滤），出价也写进聊天（「出价 N 秒」）。
+- **`chorus`**：页面算出副歌起点后写 `chorusCache` 并广播（谁先算出来共享给全房间，结果按歌缓存）。
+- **`rematch`**：见「结算与重开」。
+- **`state`** / **`debug`**：查快照 / 调试房（只有 `debug` 房在猜歌阶段下发歌名）。
+- `toChorus(room)`：六处进副歌都走它，进来先把「这一首猜对的人」放进 `room.ready`（单排 `soloCorrect`、拍卖 `solved.playerId`），并**合成一条** `cls: 'ready'`、`quiet` 的日志「甲、乙 猜对了，自动准备好」（只出声、不写聊天框；两个人一起也只响一声）。于是答对的人不用再点「进入下一首」，房间数完 3 秒自己换歌。**它同时把「下一段」撒手**（`nextSegmentAt = 0` / `nextStartAt = null`，见「阶段与时钟」那条与 ADR-0012）—— 进副歌之后这一题不再有下一段。
+
+## 猜歌判定
+
+`judgeGuess(guess, title, artist)`（`js/room.mjs:45`）配合 `js/util.js` 的 `normGuess()` / `normText()`。规则是契约，不是实现细节：
+
+1. **括号里的内容不算**：`stripBrackets()` 去掉 `（）()【】[]「」『』《》〈〉〔〕［］｛｝` 里的东西（没闭合的括号也算，「七里香（Live」照样能猜中）。
+2. **「 - 」及之后不参与比较**：`stripTitleDash()`（半角 `-`、全角 `－`、破折号 `—` / `–` 都算；前面没内容就整串留着），在去括号之后调；猜测与标题两边都过一遍 —— 「十年 - 陈奕迅」算对，只写「 - 」后面的歌手不算。
+3. **大小写不算**；**简繁不算**（`toSimplified()`，ICU 转出的 2853 对繁→简表）；比较前先做 **NFKC**（全角字母 / 数字 / 括号折成半角，「ＬＯＶＥ」对「love」）。
+4. **歌名必须写全**（GTS-40 / ADR-0016）：归一之后猜的内容要与歌名**逐字相同** —— 少一个字不算（《蓝莲花》写「蓝莲」不算对），多一个字也不算（猜得比歌名还长、只是里面恰好含着歌名的一律不算：《十年》被「二十年后」判对就是它造成的）。旧规则是「短猜长覆盖六成就算」（`ceil(t.length * 0.6)` ⇒ 3 字歌名只要 2 字就够线），GTS-40 把它整个取消了。
+5. **写了歌手名也算**：把**猜测里**的歌手名和它后面的「的」去掉再比一次（「周杰伦的七里香」→「七里香」）。**「的」只从猜测这一侧去** —— 那是歌手名后面的连接词；歌名自己带的「的」（《我的歌声里》）是歌名的字，省掉不算对（写「我歌声里」不算）。
+6. 整句被当成括号内容的情况（「七里香」全是括号）先比一次原文归一。
+
+纯函数用例（直接 import `judgeGuess`，用例在 `test/room-judge-guess.test.mjs`）：`蓝莲 ≠ 蓝莲花`（GTS-40 回归）、`七里 ≠ 七里香`、`我歌声里 ≠ 我的歌声里`、`二十年后 ≠ 十年`、`十年后 ≠ 十年`、`七里香的后花园 ≠ 七里香`；反过来 `蓝莲花 = 蓝莲花`、`周杰伦的七里香 = 七里香`、`七里香（Live） = 七里香`、`藍蓮花 = 蓝莲花`。
+
+## 抽歌、文件名次序与歌曲标识
+
+- **文件名次序谁说了算**：`serve.mjs` 的 `davReadTitle()` 先用内嵌标签 / 曲库里 `<文件名>.json` 拿到歌名，再拿它跟文件名破折号两边比 —— 对得上右边就是「歌手 - 歌名」、对得上左边就是「歌名 - 歌手」（`out.order`）；其次用 json 里记的 `order`；页面建房时传的 `nameOrder`（localStorage，没设置过永远是 `artist`）只当最后兜底。`pickSong()` 按 `meta.order` 拆文件名（比较用 `titleMatch()`，只做归一化后的相等判断）。**不要拿页面的次序去否定曲库里的数据** —— 早先那份实现一见两者不一致就把 json 的歌名歌手清空，结果「歌名 - 歌手」的曲库在在线模式里全反过来。
+- **拆名与补缺**：`splitName(stem, order)`（`'artist'` = 左边是歌手，`'title'` = 左边是歌名）；歌手缺了就用文件名补，补上来的正好等于歌名（次序猜反了）就换另一种拆法（`swap`）。「歌手 == 歌名」的废话歌手清空。
+- **`pickSong()`**：抽歌、清 `loaded`、写 `room.songs` / `usedSongs`；随机**不放回**，整池抽完才重洗。`MIN_SONG_SEC`（= `CHORUS_LEN` + 1）过滤太短的歌（可播长度「整首时长 − 副歌起点」仍要够一个完整副歌窗口）；时长未知时放行，抽歌异常不得阻断开局。
+- **不透明 songId**：房间里只下发 `songKey`（稳定缓存键，不泄露文件名），`songId → rel` 的映射只在服务端；猜歌阶段服务端也不下发歌名（只有 `debug` 房带）。
+- **副歌起点缓存**：进程内 `chorusCache` + SQLite `chorus_cache` + 浏览器 localStorage（`guess-the-song.chorus.room.${songKey}`）；服务端还没算出来时 `chorusAt` 下发 **`null`**，判断「有没有」必须用 `js/util.js` 的 `isNum()`，不能直接用全局 `isFinite()`（`isFinite(null) === true`，`null` 会被当成 0 → 副歌永远从 0000 开始）。取不到时依次回退：等房间里的结果（20 秒）→ 本机缓存 → 从头播并在状态行说明。
+- **`songKey` 跨重启稳定**：`songKeyFor()` 生成新 key 时顺手 `setKey()`，同一文件跨重启、跨房间都是同一个 key，浏览器里按 `songKey` 存的副歌缓存才不会作废。
+- **歌长缓存**：进程内 `durationCache` + `roomDurationFor` 按歌记住「是哪一首」，不能按房间只量一次（那样第二首起就不报了，服务端只能从 0:00 开始放）。`case 'duration'` 收到时若这一首已在从头放（`room.startAt === 0` 且阶段是 `guessing`），用 `resegmentSolo()` 原地换随机片段。副歌起点 `playChorusForRoom()` 会夹到真实歌长以内（`atSec > totalSec - 1` 就压回来），否则播放器直接拒播、副歌不响。
+- **服务端自己拿歌长**（ADR-0010）：抽到歌的那一刻服务端就知道这一首有多长 ⇒ 第一份「开场倒计时」快照就带 `startAt > 0` ⇒ **客户端在倒计时里就能取第一段**（不用等 `?info=1` 那一圈）。来源有优先级：① **info 缓存**（整首解码算出来的总长，**精确**）→ ② **ffprobe 远程探测**（只读文件头，实测 0.19 秒；**VBR 没 Xing 头的 mp3 会偏小**，实测 163 秒 vs 真歌 180 秒 ⇒ **只当估计值**，房间里有 `room.songDurationEstimated` 标记）→ ③ **客户端上报**（`?info=1` 或播放器量出来的，最准）。**只有精确值进 `durationCache`**（估计值进缓存会把误差固化下来），也**只有精确值参与「太短」过滤**（`MIN_SONG_SEC`）。估计值被客户端纠正时**只改数字、不换段**（见动作语义里的 `duration`）。**客户端早先报过的歌长优先于服务端的估计值**（客户端报的是精确值，别让估计盖掉它）。**下一首也照这个办法拿**（ADR-0011）：`prepareNextSong()` 在后台读那一首的元数据（fire-and-forget，不挡任何流程），读回来是**精确**长度才用它定下一首的段起点（`nextSongStartAt` / `nextSongNextStartAt`），并置 `room.nextSongMetaDirty` ⇒ **借时钟那一拍落盘 + 推快照**（落盘点恰好四处，不许新增：不变量 6）。读回来之前要确认房间的下一首没换（`room.nextSongRel` 没变）。
+- **封面只探一次**：`/api/room/<id>/cover` 每次都要按候选文件名串行问曲库（`<文件名>.jpg`、`cover.jpg`、`folder.jpg`、`front.jpg`、`album.jpg`），所以「这首歌封面是哪个文件」按 `rel` 记进 `room.covers`（每首只探一次），响应带 `private, max-age=86400`。`room.covers` 不进快照、不落盘。
+
+## 单排分段与计分
+
+- **一题里的段**：一题分几段**由「题长 ÷ 段长」推出来**（`segmentCount(room)`，不写死）：长档 60/20 = 3 段、中档 45/15 = 3 段、短档 30/10 = 3 段。每段有自己的歌内起点（服务端定、全房一致），最后一段之后直接进副歌揭底。客户端在段开始前**预取**下一段；到点没取到就**跳过这一段**（只影响「听」，不影响猜与计分）—— 详见 `js/room-page/SPEC.md` G7 / G8 与 `docs/adr/0002-guessing-phase-has-no-loading-veil.md`。
+- **切段的推送会晚一拍**：房间状态机的心跳是 400ms（`serve.mjs` 的 `tick()`）⇒ 切段这件事**最多晚 400ms** 才被 `nextSoloSegment()` 说出去、才进快照。这是既有事实（不是 bug），客户端据此**按快照里写好的时刻自己切**（`js/room-page/SPEC.md` G12），并且必须能接住迟到的旧快照 —— 快照的段序号比手上那段更小就丢掉（ADR-0006）。
+- **得分按「猜对用时」分档**（ADR-0014）：**猜对用时** = 判定答对这一刻 − 这一题的开播时刻（`room.guessStartAt`），两头夹住（`clamp(…, 0, room.roundMs)`）；一档 10 秒（`SCORE_STEP_MS`），档数 = `ceil(这一题的总时长 / 10s)`，`points = max(1, 档数 − floor(用时 / 10s))` ⇒ 长档一题 60 秒：0–10 秒 6 分 / 10–20 秒 5 / 20–30 秒 4 / 30–40 秒 3 / 40–50 秒 2 / 50–60 秒 1；中档一题 45 秒 ⇒ 5/4/3/2/1；短档一题 30 秒 ⇒ 3/2/1。**用时与得分都在服务端算**（两端时钟差不参与，客户端报的时间戳不采信）。同一个人答对过不能再得分。分档规则写在 `js/score-ladder.mjs`（服务端与页面共用同一份定义，不另写第二份字面量）。**中途加入的人按房间的开播时刻算** —— 全房一个起点，房间只推一个 `nowPoints`。`soloRoundPlayers`（快照字段 `roundPlayers`）仍照旧记在案，但**不再决定分数**（它现在只说明「这一题开始时几个人在线」）。**练习模式不计分**（`points = 0`，日志也不写「+N 分」）—— 一个人练，计分没有意义（ADR-0015）。
+- **「现在猜对得 N 分」由服务端下发**：快照字段 `nowPoints` = 此刻答对能拿到的分。**只在档位变了的时候才推一份新的快照**：`js/room/clock.mjs` 在分支链**之后**比一次 `room.nowPoints`（变了才 `changed = true`）⇒ 一题最多 5 份（0/10/20/30/40 秒各一份）。这一段**不动各阶段分支的条件与先后顺序**（不变量 9），只是多比一个字段。页面不重算（两份公式会漂）。
+- **答对那一手记下用时**：`room.soloCorrect[]` 的每一项带 `ms`（这一手用了多久，毫秒），随快照下发；答对的人自己那一条就是「你已经答对啦 · +n 分（用了 x.x 秒）」里的 x。**总用时**（这个玩家整局的用时之和）存在 `room.playerTimes`（pid → 毫秒），随快照的 `playerScores[].timeMs` 下发。
+- **结束这一首**：`need = max(1, 在线人数 - 已点「放弃」的人数)`（已在 `soloCorrect` 里的人不再计入放弃数），`soloCorrect.length >= need` 就进 `chorus`；或这一题的时间用完（`guessDeadline`）。**练习模式只有一个人** ⇒ 答对就进副歌（`need = 1`）；没答对就由时限推到副歌。
+- **「你已经答对啦 · +n 分」** 的 n 取 `snapshot.soloCorrect` 里自己那一条的 `points`（这一手的分），不能拿 `playerScores[].points` 的累计总分（第二首同样拿 2 分时总分已经是 4）；**用时取同一条的 `ms`**。
+- **提示条不弹给自己**：`addLog(room, text, cls, by)` 多一个 `by`；页面 `maybeToast()` 里 `last.log.cls === 'warn' && last.log.by === pid` 直接 return；`ok`（有人猜对）仍然弹给所有人。
+
+## 拍卖与选起点
+
+- **先手按歌轮换**：`room.bidTurn = room.songIndex % 2 === 0 ? 'red' : 'blue'`（第一首红队先、第二首蓝队先，依次类推）。
+- **一个窗口只出一手**：轮到你队时队里谁都能出价（1s～5s），**队伍的成绩取队里最短的那个**（`placeBid()`：新的比已有的更短才覆盖）；出完价窗口立刻交给对方（`bidTurn = other(side)`、`bidDeadline = now + BID_WINDOW_MS`）并**再广播一次** —— `placeBid()` 自己那次 `save()` 推出去的还是「轮到你」，不补这一次对方页面按钮会全灰着。
+- **只能越出越低**：`mine >= room.bids[foe]` → 400「只能出比对方更低的价」；客户端把比对方高的按钮置灰（`minSec = lastBid.sec`）。
+- **成交**：`mine === 1` 立刻 `award()`；否则对方 10 秒内不出更低的价，`tick()` 到期把猜歌权判给上一手（`room.lastBidder`，日志「X 队的 N 秒成交」）；连一手都没有的极端情况服务端代出 3 秒（`placeBid(..., { auto: true })`），保证这一轮一定有结果。
+- **计分**：竞价 5 秒～1 秒对应 1～5 分（`points = 6 - dur`）。第一轮两方都没猜对 → 第二轮两方播放时长都 +1 秒（最多 5 秒），最多三轮；三轮都没猜出来直接播副歌。
+- **猜歌**：播放本方竞价的时长；**只有本方可以输入歌名**，对方只能听；**1 分钟内没人猜出来，猜歌权转移给对方**（对方自己选起始时间、播放对方竞价时长）。猜歌窗口文案是「本轮猜对得 X 分」（`6 - dur`）。倒计时（拍卖每队 10 秒 / 选起点 30 秒 / 猜歌 1 分钟）最后 10 秒变红。
+- **弹窗显示的时间 = 真正播放的起点**：`claimSec` 只在**换歌**时重置（`syncPlayback` 里按 `prev.songId !== s.songId` 判断），不能每收到一次状态推送就清零 —— 否则弹窗上还显示 00:03，提交给服务端的却是 0，播放从 0 秒开始。
+- **随机起点**落在开头 3 秒之后、结尾 30 秒之前（歌太短放不下就退回 0）；随机起点需要歌长，房间本身不下发时长，靠页面报（`POST /api/room/<id>/duration`）。
+- **副歌循环的判据**：`playSegmentAt` 的 `repeat` 谓词在每遍放完时问一次「还在副歌阶段吗」——**判据只看 `st.phase === 'chorus'`，不要再拿进副歌那一刻的快照去比 `songId`**（时序一变就会判成「不该循环」，一遍放完就停），状态行写「副歌 · 正在播放：…」。`js/player.js` 的 `finish()` 把这次的判据记在 `p.lastStop`（`{start, len, note, again}`）方便排查。页面 250ms 的 `startTick` 里还有 `ensureChorusLoop(s)` 看门狗：还在副歌、没有在数「下一首」、音频却被按停了，就隔 1.5 秒再播一次；暂停期间看门狗不再重播 —— 判据只认 `pauseHolds()`（光看 `chorusPaused` 不算判据）、**换歌即作废**、新一首开播时才**懒清**、恢复路径唯一 `toggleChorusPause()`；这套口径的唯一正文在 `js/room-page/SPEC.md` 的「不变量 11」，本节只引用、不复述（实测于 `3d40d12` 树）。
+- **播放同步用的 key 必须区分阶段**（`${songId}|chorus`）—— 猜歌 → 副歌时歌 id、起点、时长都没变，用同一个 key 会永远进不了副歌分支，副歌压根没播过。
+- **揭底要在那一份快照里就做完**：`applyState()` 里「换到副歌、开始播副歌」的分支**不能提前 `return`**，否则同一份快照里的「把歌名亮出来」永远跑不到，要等下一次状态推送（可能一直不来）。
+
+## 结算与重开
+
+- **单排结算**：规定的首数放完 → 列出每个人的总分与名次（分数 → **总用时** → 猜对首数 → 昵称），标出本局最高分，**自己那一行整行高亮**（`li.me`）。每行带「总用时 x.x 秒」（`playerScores[].timeMs`）。**练习模式不结算**（ADR-0015）：它没有首数上限 ⇒ 永远不到「放完」那一刻 ⇒ 不弹结算浮层；想结束就用顶栏的「离开」。
+- **「再来一局」点了立刻回大厅**：结算浮层收起、按钮变灰写「等其他人表态」、`#readyLine` 写「你选了「再来一局」，等其他人表态…（已表态 N/M 人）」；`backToLobby` 由 `rematch.myVote === 'again'` 恢复（刷新也还在大厅）；比分清零；**在线的人都表完态才重开**（重开时 `room.settled = false`，否则旧结算会盖在新大厅上）。
+- **「退出比赛」立即离开**：`case 'rematch'` 带 `choice:'quit'` → 服务端**立刻** `leave(room, pid)` 并回 `{ ok: true, left: true }`，页面清 `sessionStorage` 直接回建房页（**不等别人表态**）。
+- **两个按钮先停掉副歌**：`#btnRematch` / `#btnQuitGame` 的处理函数第一件事 `settleStopped = true; player.stopPlayback();`，然后才 `await api('/rematch', …)`；`ensureChorusLoop()` 见到 `settleStopped` 直接返回（`playChorusForRoom()` 开头会把它清掉，下一局照常）。
+- **结算卡片只留一句说明**：「选「再来一局」留在这个房间等大家一起重开；选「退出比赛」直接离开」；不再带「你这一局 X 分、第 Y 名」与「还差 N 个人表态」。
+
+## 冷启动恢复语义
+
+- **`restore()` 读回来的房间阶段一律改回 `lobby`**，玩家全部置离线、`ready` / `loaded` 清空、deadline 全清 —— 那些时间点早就过去了，把 `guessing` 硬塞回去只会立刻超时或卡死。用 `rec.davCfg || 环境变量里的曲库` 重新 `createSession()` 拿新 `sid` 并重列一次曲库，最后 `addLog('服务重启过，这一局从这里接着来：大家都点准备继续')`。
+- **攒脏合并**：`save(room)` 只做「广播 + `dirty.add(room.id)`」，每 500ms 一个 `flush()` 把脏房间整份 `roomRecord(room)` 写进 `rooms`。**别在每次 `save()` 里同步写盘** —— 调用点恰好四处（见不变量 6），但门面 tick 每 400ms 就可能撞上其中一处，同步写会退化成每几百毫秒一次事务。
+- **不存**：`clients`（SSE 响应对象）、`sid`（WebDAV 会话句柄）、`ready` / `loaded` / `roundWaitIds`（都是「这一轮」的临时状态）。
+- **房间没人了就 `store.deleteRoom()`**；`purgeOlderThan()` 默认清 12 小时没动静的。
+- **读回失败只打日志、不阻断开服**（三个读路径之一失败不影响其它两个）。
+
+## 已知限制
+
+
+- **落盘的观测口径**：落盘（不变量 4、12）目前没有机械断言 —— `test/` 里的测试走房间门面的公开接口，不碰 SQLite（假 DAV + 空 store），「改了状态但没落盘」只有按不变量 12 的判据手工冷启动验一遍（建房 → 正常停服 → 同一 `DB_PATH` 重启 → 房间还在）。新加 action 时要在 `test/` 补一条断言，否则「改了状态但没落盘」不会有人喊。
+- **重置 / 冷启动的边界**：`restore()` 只把 `rooms` 表读回内存，`chorus_cache` / `song_keys` 是另一条读路径（`js/room.mjs:76-80`）；三者之一读失败时只打日志、不阻断开服。
+- `startGame` 的重入护栏是 `room.startLock` 的进门同步落锁（`js/room/game.mjs:17` 闸门 / `:18` 落锁 / `:64` `finally` 解锁，锁字段 `js/room/state.mjs:181`，均实测于 `2295f6f` 树；不进快照、不落盘）：第二个并发 `start` 拿到明确错误 `正在开局，等一下就好`，而不是被静默合并。这条竞态的历史与取证：BL-10（已结项，修复提交 `7dc1153`）。
+- 代码注释里仍写着 `SPEC:NNN` 之类的行号锚点（例如 `js/room/flow.mjs:142`），指向的是**已删除**的旧版架构 SPEC；现行契约以本文件与其引用的位置为准。
+- **换歌瞬间对外发布的快照自相矛盾 ⇒ 客户端照旧歌号报 `/loaded` 被静默丢弃，下一首卡在「正在加载中」直到 60 秒兜底（BL-20 · 2026-12-02 tester 棒取证 · 既有缺陷 · 2026-12-02 用户拍板本轮只记为已知限制，不改产品代码）**：
+  - 机制：`js/room/game.mjs:87` 先把 `room.songIndex` 加 1、`:99` 再把 `room.phase` 置成 `'starting'`（`:100` 定 `room.startDeadline`），新歌号却要到 `js/room/songs.mjs:133` 的 `room.songId = sid` 才写进去 —— 中间隔着 `js/room/game.mjs:106` 的 `await ctx.songs.pickSong(room)`，其中 `js/room/songs.mjs:120` 要 await 一次 DAV 读歌名/歌长。**这段 await 里对外发布的快照是自相矛盾的**：phase 已是新歌的 `starting`、`songIndex` 已是新歌的下标、`songId` 还是上一首的歌号。探针 `.thinkrail/context/_work/r3/probe-songswitch-race.mjs` 10ms 采样实测该窗口 ≈ 24ms（无负载时），组负载下 DAV 读更慢、窗口更宽。
+  - 后果：客户端在这个窗口里读到旧歌号并 POST `/loaded`，`js/room/actions-ready.mjs:36` 的 `sid === room.songId` 核对不过 ⇒ **既不记 `nextLoaded` 也不记 `loaded`**（静默丢弃，不报错、不重试）⇒ `onlineLoadedAll` 永远不成立 ⇒ `js/room/clock.mjs:68` 只能等 `room.startDeadline` 这个兜底时刻 —— `js/room-protocol.mjs:20` 的 `SOLO_START_WAIT_MS = 60000` ⇒ 下一首晚 60 秒开播。探针实测：按旧歌号报 `/loaded` 后 25 秒不进猜歌阶段，phase 一直是 `starting`。
+  - 三向归因：**builder 实现缺陷（主因）** —— 换歌时 `phase` / `songIndex` / `songId` 三者不是原子更新，对外发布了不自洽的快照；修法方向：先把新歌号定下来再发布 `phase='starting'`（或在新相位对外可见前把三个字段一次改完）。**reviewer 规格缺陷（次因）** —— 本节「## 阶段与时钟」与「## 不变量」都没写「`starting` 相位下 `songId` / `songIndex` 必须已经指向新歌」，实现方无从判定算不算错。**环境基础设施（非主因）** —— 窗口宽度取决于 DAV 读耗时，整组负载只放大复现概率，不是根因。
+  - 复现率：单独跑这一条流程连续 3 次全绿；整组负载下会红。
+  - 状态：**2026-12-02 用户拍板 —— 本轮只登记为已知限制，不改产品代码；本节也不补「对外快照自洽」的新不变量**（补了等于把契约与现状对不上、等于宣称这是必须现在修的缺陷，而本轮不修 ⇒ 契约与实现必须保持一致）。修复与该不变量的补写留待下一轮专门处理。

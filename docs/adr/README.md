@@ -1,0 +1,45 @@
+# ADR 索引
+
+决策记录按编号顺序排在 `docs/adr/`，文件名是 `NNNN-短横线slug.md`。**编号是文档之间唯一的引用锚点**（正文里写「（ADR-0012）」），所以同一个号只能有一篇。
+
+## 编号占用表
+
+| 号 | 决策 | 文件 |
+|---|---|---|
+| 0001 | 下一段的起点由服务端提前定好，随快照下发 | `0001-server-decides-next-segment-start.md` |
+| 0002 | 猜歌阶段不再有加载遮罩；这一段没取到就跳过 | `0002-guessing-phase-has-no-loading-veil.md` |
+| 0003 | 预取到的片段字节直接喂给播放器 | `0003-feed-prefetched-bytes-to-the-player.md` |
+| 0004 | 第一段在开场倒计时里就取好，到点自己切段 | `0004-prepare-first-segment-before-start.md` |
+| 0005 | 下载的顺序：当前片段 → 预取片段 → 副歌片段 | `0005-download-order-current-next-chorus.md` |
+| 0006 | 迟到的旧快照不许把客户端倒回上一段 | `0006-drop-stale-snapshots.md` |
+| 0007 | 下载的时机：离用还有多远，就什么时候取 | `0007-download-timing-by-distance-to-use.md` |
+| 0008 | 两端时钟的差量一次就固定住 | `0008-fix-the-clock-skew-once.md` |
+| 0009 | 客户端不等切片信息就取片段 | `0009-dont-wait-for-clip-info.md` |
+| 0010 | 服务端自己拿歌长；副歌片段在下一段取完之后就取 | `0010-server-knows-song-length-and-fetch-chorus-after-next.md` |
+| 0011 | 副歌里就把下一首取好；换歌时沿用备好的起点 | `0011-fetch-the-next-song-during-the-chorus.md` |
+| 0012 | 提前进副歌：下一段的承诺要作废 | `0012-retract-next-segment-on-early-chorus.md` |
+| 0013 | 页面地址不带 .html 后缀 | `0013-url-without-html-extension.md` |
+| 0014 | 计分按猜对用时分档 | `0014-score-by-guess-time.md` |
+| 0015 | 练习模式是单排模式的一个节奏档位 | `0015-practice-mode-is-a-solo-tempo.md` |
+| 0016 | 猜歌必须写全歌名 | `0016-guess-must-match-the-whole-title.md` |
+| 0017 | 副歌换歌只等「这一首里的人」 | `0017-chorus-gate-only-waits-for-the-songs-own-people.md` |
+| 0018 | 起算点重算只认「这一轮该等的人」 | `0018-restart-only-for-the-round-s-own-waiters.md` |
+| 0019 | 练习模式的首次引导：跟着相位走的分步说明 | `0019-practice-mode-first-time-guide.md` |
+| 0020 | 按钮提示自己画，键位与按键同源 | `0020-draw-button-tips-and-keep-hotkeys-single-sourced.md` |
+| 0021 | 房间页的系统媒体控制只在副歌阶段有反应 | `0021-room-media-controls-only-in-the-chorus.md` |
+| 0022 | 纠错：报告进数据库，值进曲库的侧车 | `0022-corrections-inbox-in-sqlite-and-manual-values-in-sidecar.md` |
+| 0023 | 猜歌时长是三档；练习模式不再是档位，是一个标记 | `0023-guess-duration-tiers-and-practice-as-a-flag.md` |
+| 0024 | 两套主题、一层 token；浅色是暖阳金黄 | `0024-sunny-light-theme-and-one-token-set.md` |
+| 0025 | 单机页的播放键是「暂停 / 继续」，不是「停掉这一段」 | `0025-single-player-play-button-is-pause-resume.md` |
+| 0026 | 聊天与猜错日志里的歌名，由服务端脱敏（预留：`gts-25-chat-mask` 分支，未合入主干） | `0026-server-masks-song-titles-in-chat.md` |
+| 0027 | 版本号与更新记录的事实源在仓库里 | `0027-version-and-changelog-source-of-truth.md` |
+
+**下一个可用号：0028。**
+
+## 怎么取号
+
+1. 先看这张表，取**下一个可用号**（表里没有的最大号 + 1）。
+2. 并行分支常常会从同一个基线切出、算出同一个号。**先合进主干的留小号，后合的顺延**：把文件改成新号，把正文、SPEC、代码与测试注释里所有 `ADR-NNNN` 一起改掉，出一个「ADR 编号顺延到 NNNN」的提交。
+3. 预留号（已分配但分支还没合进来）在表里注明分支名；分支合进来之后把「未合入主干」去掉。
+   - **0026 有两个分支同时要**：`gts-25-chat-mask`（GTS-25，聊天与猜错日志里的歌名脱敏）与 `gts-47-chorus-prefetch`（GTS-47，下一首的副歌片段什么时候取）—— 两个都从同一个基线切出、都算到了 0026 ⇒ **谁先合谁留 0026，后合的顺延**（改文件名、正文与 SPEC 里的 `ADR-0026` 引用、本表的「下一个可用号」）。
+   - 0027 归已合进主干的 GTS-45（准备发版 v0.1.0）。上面那两个分支若先合，0026 归先合的那个、0027 不受影响；反过来，本篇先合（0027 已在主干），那两个分支合并时把 0026 顺延成 0028。

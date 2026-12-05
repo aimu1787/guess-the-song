@@ -1,0 +1,405 @@
+// GTS-5：下一段的起点由服务端提前定好，随快照下发（ADR-0001）。
+//
+// 缝：房间门面的公开接口 —— createRoomStore() 的 handle / tick / snapshot。
+// 不碰内部模块（不 import flow.mjs / clock.mjs），也不看房间对象的内部字段：
+// 断言只看**快照里发布的东西**和**时间推进后的快照变化**。
+//
+// 假时钟：本仓没有统一时钟抽象（见 js/room/SPEC.md「对外接口」——
+// 门面每轮取一次 Date.now() 传进 clock.tick(room, now)），
+// 所以这里临时替掉 Date.now，把 20 秒的换段瞬间拉成一次 tick。
+// 替的是测试自己这棵树里的全局 Date.now，产品代码一行没动。
+
+import { test, before, after, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRoomStore } from '../js/room.mjs';
+import { COUNTDOWN_MS } from '../js/room-protocol.mjs';
+
+// —— 假 WebDAV：只提供房间流程用到的那几个方法 ——
+function fakeDav({ duration = 200, estimated = false } = {}) {
+  return {
+    hasDefault: () => true,
+    createSession: async () => ({ sid: 'sid-test' }),
+    listFiles: async () => ['一首歌.mp3'],
+    // duration = 0 表示「这首歌有多长没人知道」（VBR mp3 没头、假曲库就是这种）
+    // estimated = true 表示「这个长度是服务端探出来的估计值」（ADR-0010 的 ffprobe）
+    readTitle: async () => ({ title: '测试歌', artist: '测试歌手', duration, durationEstimated: estimated, order: 'artist' }),
+  };
+}
+
+// —— 假 HTTP 收发：只抓状态码与 JSON 体 ——
+function mkRes() {
+  const out = { status: 0, body: null };
+  out.writeHead = (code) => { out.status = code; };
+  out.end = (text) => { out.body = text ? JSON.parse(text) : null; };
+  return out;
+}
+
+async function call(store, method, path, body, pid = '') {
+  const res = mkRes();
+  const req = { method, headers: pid ? { 'x-player-id': pid } : {} };
+  await store.handle(req, res, new URL(`http://test${path}`), body);
+  return res;
+}
+
+// —— 假时钟 ——
+const realNow = Date.now;
+let fakeNow = realNow();
+const advance = (ms) => { fakeNow += ms; };
+
+// 造一个单排房间并推进到「猜歌阶段已在跑」：
+// 建房 → 第二个人进房 → 大家都准备 → 倒计时数完 → 两人都报「加载好了」→ tick 开赛。
+async function soloRoom({ duration = 200, estimated = false } = {}) {
+  const { store, roomId, pidA, pidB } = await soloRoomStarting({ duration, estimated });
+  advance(COUNTDOWN_MS + 10);          // 倒计时数完
+  await store.tick();
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, {}, pidA);
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, {}, pidB);
+  await store.tick();                   // ⇒ 开赛（猜歌阶段）
+  const room = store.rooms.get(roomId);
+  const snap = () => store.snapshot(room, pidA);
+  return { store, roomId, pidA, pidB, snap };
+}
+
+// 造一个单排房间并停在「开场倒计时」阶段（歌已经抽了、但还没开播）：
+// 建房 → 第二个人进房 → 都准备好（⇒ 开场倒计时开始，这一首已经抽好）。
+async function soloRoomStarting({ duration = 200, estimated = false } = {}) {
+  const store = createRoomStore(fakeDav({ duration, estimated }), null);
+  const created = await call(store, 'POST', '/api/room', {
+    name: '甲', mode: 'solo', soloDur: 3, totalSongs: 1,
+  });
+  assert.equal(created.status, 200, '建房应该成功');
+  const roomId = created.body.roomId;
+  const pidA = created.body.pid;
+
+  const joined = await call(store, 'POST', `/api/room/${roomId}/join`, { name: '乙' }, pidA);
+  assert.equal(joined.status, 200, '进房应该成功');
+  const pidB = joined.body.pid;
+
+  // 第二个人点「准备」⇒ 人齐 ⇒ 开赛倒计时（这一首已经抽好，歌长也知道了）
+  const ready = await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
+  assert.equal(ready.status, 200, '准备应该成功');
+  return { store, roomId, pidA, pidB };
+}
+
+// ADR-0005 附带修掉的一处（“下一首准备好了” ≠ “这一首加载好了”）。
+// 造一个两首歌的单排房间，一路推到「换歌倒计时结束、新的一首已经在开场倒计时里」。
+async function soloRoomAfterSongChange() {
+  const store = createRoomStore(fakeDav({ duration: 200 }), null);
+  const created = await call(store, 'POST', '/api/room', {
+    name: '甲', mode: 'solo', soloDur: 3, totalSongs: 2,
+  });
+  const roomId = created.body.roomId;
+  const pidA = created.body.pid;
+  const joined = await call(store, 'POST', `/api/room/${roomId}/join`, { name: '乙' }, pidA);
+  const pidB = joined.body.pid;
+
+  await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
+  advance(COUNTDOWN_MS + 10);
+  await store.tick();
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, {}, pidA);
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, {}, pidB);
+  await store.tick();                       // ⇒ 开赛（猜歌阶段）
+
+  // 两人都答对 ⇒ 进副歌（猜对的人自动算“准备好了”）
+  await call(store, 'POST', `/api/room/${roomId}/guess`, { text: '测试歌' }, pidA);
+  await call(store, 'POST', `/api/room/${roomId}/guess`, { text: '测试歌' }, pidB);
+
+  await store.tick();                       // ⇒ 副歌里定下下一首（nextSongId）
+  const room = store.rooms.get(roomId);
+  const nextSongId = room.nextSongId;
+  assert.ok(nextSongId, '下一首该定下来了');
+
+  // 客户端在副歌里报“下一首准备好了”（客户端一直做这件事）
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, { song: nextSongId }, pidA);
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, { song: nextSongId }, pidB);
+
+  advance(COUNTDOWN_MS + 10);               // 换歌倒计时数完
+  await store.tick();                       // ⇒ 换歌（新的一首进入开场倒计时）
+  return { store, roomId, pidA, pidB, snap: () => store.snapshot(room, pidA) };
+}
+
+describe('GTS-5 · 下一段的起点由服务端提前定好', () => {
+  before(() => { Date.now = () => fakeNow; });
+  after(() => { Date.now = realNow; });
+
+  test('本段开始时就把下一段的起点定好、随快照下发', async () => {
+    const { snap } = await soloRoom();
+    const s = snap();
+
+    assert.equal(s.phase, 'guessing', '房间应该在猜歌阶段');
+    assert.equal(s.segmentIndex, 0, '这是第一段');
+
+    // 下一段的起点是「歌里的一个实打实的位置」：歌有 200 秒 ⇒ 起点在这首歌里。
+    // （具体取哪个位置是服务端的事，这里只断言它是一个真实位置，不是「待定」也不是「没有下一段」）
+    assert.ok(s.nextStartAt > 0, `下一段的起点应该是正数，实际 ${s.nextStartAt}`);
+    assert.ok(s.nextStartAt < 200, `下一段的起点应该在这首歌里，实际 ${s.nextStartAt}`);
+  });
+
+  test('到点切段：直接采用发下来的那个起点，不当场重随机', async () => {
+    const { store, snap } = await soloRoom();
+    const first = snap();
+
+    // 切段那一刻到了
+    advance(first.nextSegmentAt - fakeNow + 1);
+    await store.tick();
+
+    const second = snap();
+    assert.equal(second.segmentIndex, 1, '应该切到第二段');
+    assert.equal(
+      second.startAt, first.nextStartAt,
+      '第二段必须从第一段就发下来的那个起点开始（客户端就是按它预取的）',
+    );
+    // 第二段自己也把下一段的起点发下来了
+    assert.ok(second.nextStartAt > 0, '第二段也该把下一段的起点发下来');
+  });
+
+  test('最后一段之后：没有下一段了', async () => {
+    const { store, snap } = await soloRoom();
+    advance(snap().nextSegmentAt - fakeNow + 1);
+    await store.tick();                 // → 第 2 段
+    advance(snap().nextSegmentAt - fakeNow + 1);
+    await store.tick();                 // → 第 3 段（最后一段）
+
+    const last = snap();
+    assert.equal(last.segmentIndex, 2, '应该是第三段');
+    assert.equal(last.nextStartAt, null, '最后一段之后没有下一段');
+  });
+
+  test('歌长没人知道：起点待定（不是「没有下一段」），当前这一段从头放', async () => {
+    const { snap } = await soloRoom({ duration: 0 });
+    const s = snap();
+
+    assert.equal(s.phase, 'guessing');
+    assert.equal(s.startAt, 0, '不知道歌长 ⇒ 这一段从头放');
+    assert.equal(s.nextStartAt, 0, '不知道歌长 ⇒ 下一段的起点待定（0），不是 null');
+  });
+
+  test('歌长后来报上来：当前段与下一段一起重新算', async () => {
+    const { store, roomId, pidA, snap } = await soloRoom({ duration: 0 });
+    const before = snap();
+    assert.equal(before.startAt, 0);
+
+    // 客户端量到了这首歌有多长，报给服务端
+    const reported = await call(store, 'POST', `/api/room/${roomId}/duration`, { duration: 200 }, pidA);
+    assert.equal(reported.status, 200);
+
+    const after = snap();
+    assert.ok(after.startAt > 0, '知道了歌长 ⇒ 当前这一段要换个起点');
+    assert.ok(after.nextStartAt > 0, '知道了歌长 ⇒ 下一段的起点也要重新算');
+  });
+});
+
+describe('ADR-0004 · 开播前就把第一段的起点定好', () => {
+  before(() => { Date.now = () => fakeNow; });
+  after(() => { Date.now = realNow; });
+
+  test('开场倒计时里：第一段的起点与时长已经定好（客户端能提前取）', async () => {
+    const { store, roomId, pidA } = await soloRoomStarting();
+    const room = store.rooms.get(roomId);
+    const s = store.snapshot(room, pidA);
+
+    assert.equal(s.phase, 'starting', '还在开场倒计时里');
+    // 起点定好了：客户端能算出「要取哪一段」（歌内起点 + 本段时长）
+    assert.ok(s.startAt > 0, `第一段的起点应该已经定好，实际 ${s.startAt}`);
+    assert.equal(s.dur, 3, '本段时长也要定好（不然客户端算出来的窗口是「0 秒起、1 秒长」的占位片段）');
+    // 下一段的起点也一起定好：倒计时里两段都能取
+    assert.ok(s.nextStartAt > 0, '下一段的起点也应该在倒计时里就定好');
+  });
+
+  test('歌长没人知道：起点待定（0），等歌长到了才定', async () => {
+    const { store, roomId, pidA } = await soloRoomStarting({ duration: 0 });
+    const room = store.rooms.get(roomId);
+    const before = store.snapshot(room, pidA);
+
+    assert.equal(before.phase, 'starting');
+    assert.equal(before.startAt, 0, '歌长不知道 ⇒ 第一段的起点待定');
+    assert.equal(before.nextStartAt, 0, '歌长不知道 ⇒ 下一段的起点待定（0，不是 null）');
+
+    // 客户端量到了这首歌有多长，报给服务端 ⇒ 起点当场定好（还在倒计时里）
+    await call(store, 'POST', `/api/room/${roomId}/duration`, { duration: 200 }, pidA);
+    const after = store.snapshot(room, pidA);
+    assert.equal(after.phase, 'starting', '还在倒计时里（没开播）');
+    assert.ok(after.startAt > 0, '知道了歌长 ⇒ 第一段的起点当场定好');
+    assert.ok(after.nextStartAt > 0, '知道了歌长 ⇒ 下一段的起点也定好');
+  });
+
+  test('已经定好的起点不会被后来的信息改掉（客户端预取的那一份还有效）', async () => {
+    const { store, roomId, pidA } = await soloRoomStarting();
+    const room = store.rooms.get(roomId);
+    const first = store.snapshot(room, pidA);
+
+    // 再报一次歌长（同一个值）⇒ 不该动已经定好的起点
+    await call(store, 'POST', `/api/room/${roomId}/duration`, { duration: 200 }, pidA);
+    const after = store.snapshot(room, pidA);
+    assert.equal(after.startAt, first.startAt, '起点定了就别改（改了客户端预取的那份就白下了）');
+  });
+});
+
+describe('ADR-0010 · 服务端自己拿歌长', () => {
+  before(() => { Date.now = () => fakeNow; });
+  after(() => { Date.now = realNow; });
+
+  test('估出来的歌长也够用：开场倒计时里第一段的起点就定好了（客户端能提前取）', async () => {
+    // 服务端 ffprobe 探出来的长度：163 秒（真实 180 秒，VBR 没头 ⇒ 偏小）
+    const { store, roomId, pidA } = await soloRoomStarting({ duration: 163, estimated: true });
+    const room = store.rooms.get(roomId);
+    const s = store.snapshot(room, pidA);
+
+    assert.equal(s.phase, 'starting', '还在开场倒计时里');
+    assert.ok(s.startAt > 0, `第一段的起点应该已经定好，实际 ${s.startAt}`);
+    assert.ok(s.startAt < 163, `起点应该在这首歌里，实际 ${s.startAt}`);
+    assert.ok(s.nextStartAt > 0, '下一段的起点也应该在倒计时里就定好');
+  });
+
+  test('估出来的歌长被纠正时：不换段（正在猜的这一段不换），只把数字改对', async () => {
+    const { store, roomId, pidA, snap } = await soloRoom({ duration: 163, estimated: true });
+    const before = snap();
+    assert.equal(before.phase, 'guessing');
+    assert.ok(before.startAt > 0, '这一段已经定好起点了');
+
+    // 客户端整首解码出来了，报上来真实长度 180 秒（比估的多 17 秒）
+    const reported = await call(store, 'POST', `/api/room/${roomId}/duration`, { duration: 180 }, pidA);
+    assert.equal(reported.status, 200);
+
+    const after = snap();
+    assert.equal(after.startAt, before.startAt, '估的长度被纠正时不许换段（换了音乐会跳到歌的别处）');
+    assert.equal(after.nextStartAt, before.nextStartAt, '下一段的起点也不许动（客户端已经按它预取了）');
+    assert.equal(after.songDuration, 180, '数字要改对');
+  });
+
+  test('本来就知道的歌长差得多：照旧换段（标签时长不可信）', async () => {
+    const { store, roomId, pidA, snap } = await soloRoom({ duration: 200, estimated: false });
+    const before = snap();
+
+    await call(store, 'POST', `/api/room/${roomId}/duration`, { duration: 180 }, pidA);
+    const after = snap();
+    assert.notEqual(after.startAt, before.startAt, '标签里的时长差 20 秒 ⇒ 当作「刚知道」，重新选一段');
+  });
+});
+
+// ADR-0011：把房间推到「副歌」阶段（这一题结束了，下一首已经定下来了）。
+// segments = 这一题放了几段（1 = 一段就时间到；3 = 放满三段 ⇒ 段号是 2）。
+async function soloRoomInChorus({ segments = 1, duration = 200 } = {}) {
+  const store = createRoomStore(fakeDav({ duration }), null);
+  const created = await call(store, 'POST', '/api/room', {
+    name: '甲', mode: 'solo', soloDur: 3, totalSongs: 2,
+  });
+  const roomId = created.body.roomId;
+  const pidA = created.body.pid;
+  const joined = await call(store, 'POST', `/api/room/${roomId}/join`, { name: '乙' }, pidA);
+  const pidB = joined.body.pid;
+
+  await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
+  advance(COUNTDOWN_MS + 10);
+  await store.tick();
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, {}, pidA);
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, {}, pidB);
+  await store.tick();                       // ⇒ 开赛（猜歌阶段）
+
+  const room = store.rooms.get(roomId);
+  const snap = () => store.snapshot(room, pidA);
+  // 切到第 segments 段（每段 20 秒；开播前有 1 秒的 PLAY_GAP，所以要过 21 秒才到切段点）
+  for (let i = 1; i < segments; i++) { advance(21001); await store.tick(); }
+  advance(62000); await store.tick();       // ⇒ 时限到（60 秒）⇒ 进副歌
+  assert.equal(snap().phase, 'chorus', '该进副歌了');
+  return { store, roomId, pidA, pidB, room, snap };
+}
+
+// 副歌里那 3 秒「进入下一首」走完 ⇒ 换歌（新的一首进入开场倒计时）。
+async function switchToNextSong({ store, roomId, pidA, pidB, room, snap }) {
+  const nextSongId = room.nextSongId;
+  assert.ok(nextSongId, '下一首该定下来了');
+  // 客户端在副歌里把下一首取到手了 ⇒ 各报一声
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, { song: nextSongId }, pidA);
+  await call(store, 'POST', `/api/room/${roomId}/loaded`, { song: nextSongId }, pidB);
+  // 大家都点「进入下一首」⇒ 3 秒倒计时开始
+  await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidA);
+  await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
+  await store.tick();
+  advance(COUNTDOWN_MS + 10);
+  await store.tick();                       // ⇒ 换歌
+  return { nextSongId, snap };
+}
+
+describe('ADR-0011 · 副歌里就把下一首取好', () => {
+  before(() => { Date.now = () => fakeNow; });
+  after(() => { Date.now = realNow; });
+
+  test('服务端自己读到下一首的歌长 ⇒ 下一首的段起点定好、随快照下发', async () => {
+    const { room, snap } = await soloRoomInChorus();
+    assert.ok(room.nextSongId, '下一首该定下来了');
+    // 后台读歌长是异步的 ⇒ 等它读回来
+    await new Promise((r) => setTimeout(r, 0));
+
+    const s = snap();
+    assert.ok(s.nextSongStartAt > 0, `下一首的段起点该定好，实际 ${s.nextSongStartAt}`);
+    assert.ok(s.nextSongStartAt < 200, '起点应该在这首歌里');
+    assert.ok(s.nextSongNextStartAt > 0, '下一首的第二段起点也该定好');
+  });
+
+  test('客户端报回下一首的歌长 ⇒ 下一首的段起点定好（客户端据此提前取）', async () => {
+    // 服务端自己读不到歌长（duration = 0）⇒ 只能靠客户端在副歌里报
+    const { store, roomId, pidA, room, snap } = await soloRoomInChorus({ duration: 0 });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(snap().nextSongStartAt, 0, '没人报歌长 ⇒ 下一首的起点待定');
+
+    await call(store, 'POST', `/api/room/${roomId}/duration`, { duration: 200, song: room.nextSongId }, pidA);
+    const after = snap();
+    assert.ok(after.nextSongStartAt > 0, '报了歌长 ⇒ 下一首的段起点该定好');
+    assert.ok(after.nextSongNextStartAt > 0, '下一首的第二段起点也该定好');
+  });
+
+  test('换歌时沿用备好的起点（客户端在副歌里预取的那一份还有效）', async () => {
+    const ctx = await soloRoomInChorus();
+    await new Promise((r) => setTimeout(r, 0));
+    const prepared = ctx.snap().nextSongStartAt;
+    assert.ok(prepared > 0, '下一首的起点该先定好');
+
+    const { snap } = await switchToNextSong(ctx);
+    const after = snap();
+    assert.equal(after.phase, 'starting', '新的一首该在开场倒计时里');
+    assert.equal(
+      after.startAt, prepared,
+      '新的一首必须从副歌里就定好的那个起点开始（客户端就是按它预取字节的）',
+    );
+    assert.equal(after.dur, 3, '本段时长也要定好（客户端靠它算取哪一段）');
+  });
+
+  test('换歌时段号归零：新的一首在倒计时里就有下一段（客户端能提前取）', async () => {
+    // 上一首放满三段（段号 = 2）⇒ 不归零的话，新的一首会被当成「已经到最后一段」
+    const ctx = await soloRoomInChorus({ segments: 3 });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(ctx.snap().segmentIndex, 2, '上一首放满了三段');
+
+    const { snap } = await switchToNextSong(ctx);
+    const after = snap();
+    assert.equal(after.phase, 'starting');
+    assert.equal(after.segmentIndex, 0, '新的一首从第一段开始（段号归零）');
+    assert.ok(after.nextStartAt > 0, '新的一首在倒计时里就该有下一段的起点（客户端能提前取）');
+  });
+});
+
+describe('ADR-0005 · “下一首准备好了” ≠ “这一首加载好了”', () => {
+  before(() => { Date.now = () => fakeNow; });
+  after(() => { Date.now = realNow; });
+
+  test('单排换歌：开播要等各端真把第一段取到手（不许拿“下一首准备好了”顶替）', async () => {
+    const { store, roomId, pidA, pidB, snap } = await soloRoomAfterSongChange();
+
+    // 换歌了：新的一首在开场倒计时里（此时还没人报“这一首加载好了”）
+    assert.equal(snap().phase, 'starting', '新的一首该在开场倒计时里');
+
+    // 再 tick 一次：还是不能开播 —— 各端手里还没有这一首的第一段
+    await store.tick();
+    assert.equal(
+      snap().phase, 'starting',
+      '“下一首准备好了”不等于“这一首加载好了”：不然有人手里没这一段，只有他一个人迟到',
+    );
+
+    // 各端把第一段取到手、报了“加载好” ⇒ 才开播
+    await call(store, 'POST', `/api/room/${roomId}/loaded`, {}, pidA);
+    await call(store, 'POST', `/api/room/${roomId}/loaded`, {}, pidB);
+    await store.tick();
+    assert.equal(snap().phase, 'guessing', '人都把这一段取到手了，该开播');
+  });
+});

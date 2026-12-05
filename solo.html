@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>歌er特熟 · 单排</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='31' fill='%23181512'/%3E%3Ccircle cx='32' cy='32' r='25' fill='none' stroke='%23332c25' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='14' fill='%23d98b3a'/%3E%3Ccircle cx='32' cy='32' r='3.4' fill='%23181512'/%3E%3C/svg%3E" />
+<!-- 主题（明/暗两套配色，ADR-0024）：颜色得在样式表生效前就定好，
+     否则首帧会先按默认那套画出来再跳过去（闪一下就是从这儿来的）。
+     三态：跟随系统 / 始终浅色 / 始终深色。这里只定颜色，钮和切换逻辑在 js/theme.mjs。 -->
+<script>
+  try {
+    var p = localStorage.getItem('gts.theme');
+    if (p !== 'light' && p !== 'dark') p = 'auto';
+    var dark = p === 'dark' || (p === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  } catch (e) { document.documentElement.dataset.theme = 'light'; }
+</script>
+<link rel="stylesheet" href="./css/app.css" />
+<link rel="stylesheet" href="./css/online.css" />
+</head>
+<body class="online solo">
+<div class="mwrap">
+
+  <!-- ============ 名字 / 建房（第一页） ============ -->
+  <section class="gate" id="pageCreate">
+    <div class="gate-card">
+      <!-- 主题钮：建房页还没有房间顶栏，这颗固定在卡片右上角 -->
+      <button class="iconbtn themebtn gate-theme" id="btnThemeGate" data-theme-toggle type="button" aria-label="主题：跟随系统">
+        <svg class="ic ic-auto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.6"/>
+          <path d="M12 3.4a8.6 8.6 0 0 0 0 17.2Z" fill="currentColor" stroke="none"/>
+        </svg>
+        <svg class="ic ic-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.2"/>
+          <path d="M12 2.6v2.6M12 18.8v2.6M2.6 12h2.6M18.8 12h2.6M5.3 5.3l1.9 1.9M16.8 16.8l1.9 1.9M18.7 5.3l-1.9 1.9M7.2 16.8l-1.9 1.9"/>
+        </svg>
+        <svg class="ic ic-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 14.4A8.6 8.6 0 0 1 9.6 4 8.6 8.6 0 1 0 20 14.4Z"/>
+        </svg>
+      </button>
+      <h1>歌<sub>er</sub>特熟 · 单排</h1>
+      <p class="muted" id="gateSub">大家一起猜，谁先答对谁分高</p>
+      <input type="text" id="nameInput" maxlength="20" placeholder="你的名字" autocomplete="off" />
+      <div class="davbox" id="davBox">
+        <input id="davUrl" placeholder="曲库文件夹地址（WebDAV 目录，要带完整路径）" spellcheck="false" autocomplete="off" />
+        <input id="davUser" placeholder="用户名" spellcheck="false" autocomplete="off" />
+        <input id="davPass" type="password" placeholder="密码" spellcheck="false" autocomplete="off" />
+      </div>
+      <span class="songcount-edit" id="gateDurEdit">
+        <label class="songcount-row">一局 <input type="number" id="songCount" min="1" max="100" value="21" /> 首歌</label>
+        <label class="songcount-row" for="soloTempo">猜歌时长
+          <!-- 选项由 boot.mjs 按服务端的档位表（js/room-protocol.mjs 的 SOLO_TEMPOS）填：
+               秒数不在这儿抄一份，抄了就多一份可能对不上的真相（ADR-0023） -->
+          <select id="soloTempo"></select>
+        </label>
+        <label class="songcount-row" for="soloDur">片段时长
+          <select id="soloDur">
+            <option value="1">短（每段 1 秒）</option>
+            <option value="3" selected>中（每段 3 秒）</option>
+            <option value="5">长（每段 5 秒）</option>
+          </select>
+        </label>
+      </span>
+      <p class="gate-info" id="gateInfo" hidden></p>
+      <div class="create-row">
+        <button class="createbtn practice practicebtn" id="btnPractice">练习模式<small>一个人 · 不限制歌曲数</small></button>
+        <button class="createbtn" id="btnCreate">建房并开始</button>
+      </div>
+      <p class="gate-err" id="createErr"></p>
+    </div>
+  </section>
+
+  <!-- ============ 顶部 ============ -->
+  <header class="mhead" id="mhead" hidden>
+    <div class="mhead-l">
+      <span class="sidescore" id="songChip"><i id="songProgress">0/0</i></span>
+    </div>
+    <div class="mhead-c">
+      <span class="phase" id="phase">大厅</span>
+      <span class="countdown" id="countdown"></span>
+    </div>
+    <div class="mhead-r">
+      <button class="iconbtn" id="btnCopyLink" aria-label="复制房间链接"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.4"/><path d="M15 5.5A2.5 2.5 0 0 0 12.5 3H6a3 3 0 0 0-3 3v6.5A2.5 2.5 0 0 0 5.5 15"/></svg></button>
+      <!-- 主题钮：三态三枚图标，按钮上的 data-mode 换图标（换 DOM 会抖一下） -->
+      <button class="iconbtn themebtn" id="btnTheme" data-theme-toggle type="button" aria-label="主题：跟随系统">
+        <svg class="ic ic-auto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="8.6"/>
+          <path d="M12 3.4a8.6 8.6 0 0 0 0 17.2Z" fill="currentColor" stroke="none"/>
+        </svg>
+        <svg class="ic ic-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="4.2"/>
+          <path d="M12 2.6v2.6M12 18.8v2.6M2.6 12h2.6M18.8 12h2.6M5.3 5.3l1.9 1.9M16.8 16.8l1.9 1.9M18.7 5.3l-1.9 1.9M7.2 16.8l-1.9 1.9"/>
+        </svg>
+        <svg class="ic ic-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 14.4A8.6 8.6 0 0 1 9.6 4 8.6 8.6 0 1 0 20 14.4Z"/>
+        </svg>
+      </button>
+      <button class="iconbtn guideq" id="btnGuideHelp" hidden aria-label="练习模式说明">?</button>
+      <button class="iconbtn leavebtn" id="btnLeave" aria-label="离开房间"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h3.5A1.5 1.5 0 0 1 20 5.5v13A1.5 1.5 0 0 1 18.5 20H15"/><path d="M10 8l-4 4 4 4M6 12h9"/></svg></button>
+    </div>
+  </header>
+
+  <!-- ============ 大厅 ============ -->
+  <section class="lobby" id="lobby" hidden>
+    <div class="lobby-sides">
+      <div class="lbox" id="lboxAll">
+        <h3>房间里的人</h3>
+        <ul class="members" id="lmembers"></ul>
+      </div>
+    </div>
+    <div class="lobby-actions">
+      <button class="primary" id="btnReady">准备</button>
+      <span class="songcount-view" id="songCountView">一局 21 首 · 猜歌时长 中（45 秒）· 片段时长 中（每段 3 秒）</span>
+    </div>
+    <p class="dav-state" id="davState">曲库：还没检查</p>
+    <p class="lobby-err" id="lobbyErr"></p>
+    <p class="ready-line" id="readyLine"></p>
+  </section>
+
+  <!-- ============ 游戏：唱机 + 猜歌 ============ -->
+  <main class="mcols" id="arena" hidden>
+    <section class="mmid">
+      <div class="stage-wrap">
+        <div class="stage">
+          <div class="platter" id="platter">
+            <div class="label no-cover"><img id="art" alt="" /></div>
+          </div>
+          <div class="tonearm" id="tonearm" aria-hidden="true">
+          <svg class="arm" viewBox="0 0 120 190" preserveAspectRatio="xMidYMin meet">
+            <defs>
+              <linearGradient id="armMetal" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0" stop-color="#5f6468"/>
+                <stop offset=".26" stop-color="#eef2f4"/>
+                <stop offset=".5" stop-color="#b9c0c4"/>
+                <stop offset=".78" stop-color="#7d8287"/>
+                <stop offset="1" stop-color="#4e5256"/>
+              </linearGradient>
+              <linearGradient id="armPlate" x1="0" y1="0" x2=".6" y2="1">
+                <stop offset="0" stop-color="#f0f3f5"/>
+                <stop offset=".55" stop-color="#aeb5b9"/>
+                <stop offset="1" stop-color="#767c81"/>
+              </linearGradient>
+            </defs>
+            <!-- 轴心：一个小圆钮 -->
+            <circle class="arm-hub-out" cx="66" cy="46" r="9" fill="url(#armPlate)"/>
+            <circle class="arm-hub" cx="66" cy="46" r="4.2" fill="#3f4347"/>
+            <circle class="arm-hub-shine" cx="63.6" cy="43.4" r="1.6" fill="#ffffff" opacity=".65"/>
+            <!-- 细长的 S 形唱臂 -->
+            <path class="arm-tube" d="M66 52 C 72 96, 88 130, 80 160 S 76 176, 74 183"
+                  fill="none" stroke="url(#armMetal)" stroke-width="4.2" stroke-linecap="round"/>
+            <!-- 唱头：顺着圆周方向的小胶囊 + 细唱针 -->
+            <g class="arm-head" transform="translate(74 183) rotate(104)">
+                  <!-- 顺着银色唱臂的方向的小胶囊（末端是圆的，没有尖） -->
+                  <rect x="-20" y="-5.5" width="28" height="11" rx="5.5" fill="#2b2825"/>
+                  <rect x="-14" y="-2.6" width="8" height="5.2" rx="2.6" fill="#b8352a" opacity=".8"/>
+              </g>
+          </svg>
+          </div>
+        </div>
+      </div>
+
+      <div class="mid-info">
+        <span class="era" id="era">—</span>
+        <span class="durbadge" id="durBadge">—</span>
+        <h1 class="title" id="title">准备中</h1>
+        <p class="artist" id="artist">—</p>
+        <p class="album" id="album">—</p>
+        <!-- 歌名容器右上角的两个图标小按钮（ADR-0022）：暂停副歌 / 报错 -->
+        <div class="songtools">
+          <button class="iconbtn sm choruspause" id="btnChorusPause" hidden aria-label="暂停副歌"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.5 5.5v13M14.5 5.5v13"/></svg></button>
+          <button class="iconbtn sm" id="btnCorrection" hidden aria-label="报错"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.8v5"/><path d="M12 15.8h.01"/></svg></button>
+        </div>
+      </div>
+
+      <!-- 副歌 / 下一首 -->
+      <div class="panel" id="panelChorus" hidden>
+        <div class="readyrow">
+          <div class="chorusbtns">
+            <button id="readyBtn">进入下一首</button>
+          </div>
+          <span class="rdystate" id="readyState">—</span>
+        </div>
+      </div>
+
+      <!-- 结束 -->
+      <div class="panel" id="panelDone" hidden>
+        <p class="panel-t" id="doneTitle">比赛结束</p>
+        <p class="mid-note" id="doneScore"></p>
+      </div>
+
+      <!-- 起点 / 时长（由房间决定，不能改） -->
+      <div class="mid-fields">
+        <div class="field">
+          <label for="start">起始时间</label>
+          <div class="mm-ss">
+            <input id="start" value="00:00" disabled aria-label="起始时间" />
+            <span class="unit">分 : 秒</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="dur">播放时长（秒）</label>
+          <input id="dur" type="number" min="1" step="1" value="3" disabled aria-label="播放时长秒数" />
+        </div>
+      </div>
+
+      <div class="timeline">
+        <div class="tl-wrap" id="tlWrap">
+          <div class="tl-track" id="tlTrack">
+            <div class="tl-played" id="tlPlayed"></div>
+            <div class="tl-seg" id="tlSeg"></div>
+            <div class="tl-head" id="tlHead"></div>
+          </div>
+        </div>
+        <div class="tl-labels">
+          <span>起点 <b id="tlStart">0:00</b></span>
+          <span>终点 <b id="tlEnd">0:00</b></span>
+          <span>全曲 <b id="tlTotal">0:00</b></span>
+        </div>
+      </div>
+
+      <p class="status" id="status">准备中…</p>
+    </section>
+  </main>
+
+  <!-- 页脚一行（ADR-0027）：版本号在这儿，点开是全部更新记录。房间页不弹窗，只在版本号右上角挂颗 ✨（纯装饰：不点、没提示）。 -->
+  <footer class="pagefoot">
+    <span class="verwrap">
+      <button type="button" id="roomVer" class="verchip">v—</button>
+      <span id="roomVerBadge" class="verbadge" hidden aria-hidden="true">✨</span>
+    </span>
+    <a class="vergh" id="verGh" target="_blank" rel="noreferrer" aria-label="GitHub 仓库"></a>
+  </footer>
+</div>
+
+
+<!-- ============ 底部固定操作条：猜歌 ============ -->
+<div class="bottombar" id="bottombar" hidden>
+  <div class="panel" id="panelGuess" hidden>
+    <form class="guessform" id="guessForm">
+      <button type="button" class="replaybtn" id="btnReplay" hidden aria-label="重播这一段">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2.2L7.3 6l4.7 3.8V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg>
+      </button>
+      <input id="guessInput" maxlength="60" placeholder="这首歌叫什么？" autocomplete="off" />
+      <p class="guess-note" id="guessTitle">听歌猜名</p>
+      <button class="guessbtn" id="btnGuess">猜</button>
+      <button type="button" class="giveupbtn" id="btnGiveUp" hidden>放弃</button>
+    </form>
+  </div>
+</div>
+
+<audio id="audio" preload="auto"></audio>
+
+<!-- ============ 右下角悬浮：聊天 + 动态 ============ -->
+<div class="floatpanel" id="floatPanel" hidden>
+  <div class="fp-head">
+    <span class="fp-title">聊天</span>
+  </div>
+  <div class="fp-body" id="floatBody">
+    <div class="chatlog" id="chatGame"></div>
+    <form class="chatform" id="chatFormGame">
+      <input id="chatInGame" maxlength="80" placeholder="说点什么…" autocomplete="off" />
+      <button id="btnChatSend">说</button>
+    </form>
+  </div>
+</div>
+<div class="toast" id="toast" hidden><span id="toastText"></span></div>
+<button class="floatfab" id="btnFloatOpen" hidden aria-label="聊天">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 8.5 8.5 0 0 1-3.8-.9L3 21l2-5.2A8.4 8.4 0 0 1 12 3.1a8.4 8.4 0 0 1 9 8.4z"/></svg>
+</button>
+<button class="fp-toggle" id="btnFloatToggle" hidden aria-label="收起">
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+</button>
+
+
+<!-- 左下角：房间里每个人的分数（聊天框那种半透明小面板，能收起） -->
+<div class="scoreboard" id="scoreBoard" hidden>
+  <div class="sb-head">
+    <span class="sb-title">分数</span>
+  </div>
+  <ul class="sb-list" id="scoreList"></ul>
+</div>
+<button class="sb-toggle" id="btnScoreToggle" hidden aria-label="收起"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
+<button class="sbfab" id="btnScoreOpen" hidden aria-label="分数"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4h8v4a4 4 0 0 1-8 0V4z"/><path d="M16 5h3v2a3 3 0 0 1-3 3M8 5H5v2a3 3 0 0 0 3 3"/><path d="M12 12v5m-3 3h6"/></svg></button>
+
+<div class="countveil" id="countVeil" hidden>
+  <div class="countnum" id="countNum">3</div>
+  <div class="countcap" id="countCap">大家都准备好了，比赛开始</div>
+  <button class="linkbtn countcancel" id="btnCancelReady">取消准备</button>
+</div>
+
+<!-- 结算浮层：每个人这一局的得分排名 -->
+<div class="settleveil" id="settleVeil" hidden>
+  <div class="settlecard">
+    <p class="settle-title" id="settleTitle">比赛结束</p>
+    <div class="settle-sides" id="settleSides"></div>
+    <div class="settle-cols" id="settleCols"></div>
+    <div class="settle-actions">
+      <button class="primary" id="btnRematch">再来一局</button>
+      <button id="btnQuitGame">退出比赛</button>
+    </div>
+    <p class="settle-note" id="settleNote"></p>
+  </div>
+</div>
+
+<!-- ============ 练习模式的新手引导（ADR-0019） ============ -->
+<!-- 分步引导的卡片：进练习房自动弹，走一步高亮一个按钮；目标还没出现时收成下面那颗小点 -->
+<div class="guidecard" id="guideCard" hidden>
+  <p class="guide-t" id="guideTitle"></p>
+  <div class="guide-b" id="guideBody"></div>
+  <p class="guide-meta" id="guideMeta"></p>
+  <div class="guide-acts">
+    <button class="guide-btn ghost" id="guideSkip">跳过</button>
+    <button class="guide-btn ghost" id="guidePrev">上一步</button>
+    <button class="guide-btn primary" id="guideNext">下一步</button>
+  </div>
+</div>
+<button class="guidedot" id="guideDot" hidden aria-label="继续引导">?</button>
+
+<!-- 顶栏「?」打开的完整说明卡 -->
+<div class="guidehelp" id="guideHelp" hidden>
+  <div class="guidehelp-card">
+    <p class="guide-t">练习模式说明</p>
+    <div class="guide-b" id="guideHelpBody"></div>
+    <div class="guide-acts">
+      <button class="guide-btn ghost" id="guideHelpClose">关闭</button>
+      <button class="guide-btn primary" id="guideHelpReplay">从头走一遍</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+// 单排页：没有队伍、没有拍卖、没有选起点。
+// 服务端随机挑一段，三个人答对就结束本题放副歌，谁先答对谁分高（3 / 2 / 1 分）。
+// 实例装配 / 顶层声明 / 启动链 / 事件接线的真身都在 js/room-page/boot.mjs
+// （阶段 2e 后半抽出来的）：页面这边只剩「叫一声把机器开起来」这一句。
+import { createPlayer } from './js/player.js';
+import { bootSolo } from './js/room-page/boot.mjs';
+
+bootSolo({ createPlayer });
+</script>
+</body>
+</html>

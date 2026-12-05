@@ -1,0 +1,43 @@
+services:
+  guess-the-song:
+    # 镜像 + 构建。NAS 上拉不动 / 构建失败时：把 build 那一行删掉，
+    # 并把 image 改成 node:22-alpine（官方镜像自带 node，直接跑 serve.mjs）。
+    image: guess-the-song:latest
+    build: .
+    container_name: guess-the-song
+    # 左边是宿主机端口，右边是容器端口；只在本机用就写 127.0.0.1:8765:8765
+    ports:
+      - "8765:8765"
+    environment:
+      PORT: 8765
+      HOST: 0.0.0.0
+      # 曲库凭据不放这里：写在宿主同目录的 .env 里（已 gitignore），由 server/env.mjs 启动时读 /app/.env。
+      # 容器把 ./ 只读挂进 /app，所以 .env 天然可见；改完只需 `docker compose restart`，不用 up / 不用 rebuild。
+      # 为什么不用 ${DAV_URL:-} 注入：env.mjs 按「键是否存在」判定优先级，空值也会挡住 .env 里的值。
+      #   DAV_URL=http://192.168.1.10:5005/music/
+      #   DAV_USER=你的账号
+      #   DAV_PASS=你的密码
+      # sqlite 文件放哪（默认 ./data/guess-the-song.db）；想每次重启都清空就写 :memory:
+      # DB_PATH: "/app/data/guess-the-song.db"
+      # NAS 用自签证书、且用局域网 IP 访问时，把下面这行打开：
+      # DAV_INSECURE: "1"
+    # 把部署目录直接挂进容器：
+    #   1) 改 NAS 上的 index.html / serve.mjs 不用重新 build，重启容器就生效；
+    #   2) 绕开「文件传过去权限太严（600），容器里读不到」的坑 —— 容器用 root 读只读挂载。
+    volumes:
+      - "./:/app:ro"
+      # sqlite 落盘（房间快照、副歌缓存）：/app 是只读挂载，得单独给一个可写的目录
+      - "./data:/app/data"
+    working_dir: /app
+    user: "0:0"
+    command: ["sh", "-c", "ls -la /app && exec node serve.mjs"]
+    # 容器里访问宿主机（NAS 自己）用 host.docker.internal
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8765/version"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s

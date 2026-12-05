@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>歌er特熟 · 单机</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='31' fill='%23181512'/%3E%3Ccircle cx='32' cy='32' r='25' fill='none' stroke='%23332c25' stroke-width='3'/%3E%3Ccircle cx='32' cy='32' r='14' fill='%23d98b3a'/%3E%3Ccircle cx='32' cy='32' r='3.4' fill='%23181512'/%3E%3C/svg%3E" />
+<!-- 主题（明/暗两套配色，ADR-0024）：颜色得在样式表生效前就定好，
+     否则首帧会先按默认那套画出来再跳过去（闪一下就是从这儿来的）。
+     三态：跟随系统 / 始终浅色 / 始终深色。这里只定颜色，钮和切换逻辑在 js/theme.mjs。 -->
+<script>
+  try {
+    var p = localStorage.getItem('gts.theme');
+    if (p !== 'light' && p !== 'dark') p = 'auto';
+    var dark = p === 'dark' || (p === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  } catch (e) { document.documentElement.dataset.theme = 'light'; }
+</script>
+<link rel="stylesheet" href="./css/app.css" />
+</head>
+<body>
+  <script>
+    // 刷新时先把「猜歌模式（藏信息）」贴到 body 上：样式表在 head 里已经就绪，
+    // 这样首帧就不会先露出封面/高光再被 JS 藏起来（那一下闪白就是这么来的）
+    try {
+      const on = (k) => { const v = localStorage.getItem(k); return v === '1' || v === '"1"'; };
+      if (on('guess-the-song.guess-auto') && on('guess-the-song.guess')) document.body.className = 'guess';
+    } catch { /* 隐私模式读不到就算了 */ }
+  </script>
+  <div class="pagewrap">
+  <main class="deck">
+    <div class="stage">
+      <div class="platter" id="platter">
+        <div class="label no-cover"><img id="art" alt="" /></div>
+      </div>
+      <div class="tonearm" id="tonearm" aria-hidden="true">
+        <svg class="arm" viewBox="0 0 120 190" preserveAspectRatio="xMidYMin meet">
+          <defs>
+            <linearGradient id="armMetal" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#5f6468"/>
+              <stop offset=".26" stop-color="#eef2f4"/>
+              <stop offset=".5" stop-color="#b9c0c4"/>
+              <stop offset=".78" stop-color="#7d8287"/>
+              <stop offset="1" stop-color="#4e5256"/>
+            </linearGradient>
+            <linearGradient id="armPlate" x1="0" y1="0" x2=".6" y2="1">
+              <stop offset="0" stop-color="#f0f3f5"/>
+              <stop offset=".55" stop-color="#aeb5b9"/>
+              <stop offset="1" stop-color="#767c81"/>
+            </linearGradient>
+          </defs>
+          <!-- 轴心：一个小圆钮 -->
+          <circle class="arm-hub-out" cx="66" cy="46" r="9" fill="url(#armPlate)"/>
+          <circle class="arm-hub" cx="66" cy="46" r="4.2" fill="#3f4347"/>
+          <circle class="arm-hub-shine" cx="63.6" cy="43.4" r="1.6" fill="#ffffff" opacity=".65"/>
+          <!-- 细长的 S 形唱臂 -->
+          <path class="arm-tube" d="M66 52 C 72 96, 88 130, 80 160 S 76 176, 74 183"
+                fill="none" stroke="url(#armMetal)" stroke-width="4.2" stroke-linecap="round"/>
+          <!-- 唱头：顺着圆周方向的小胶囊 + 细唱针 -->
+          <g class="arm-head" transform="translate(74 183) rotate(104)">
+                <!-- 顺着银色唱臂的方向的小胶囊（末端是圆的，没有尖） -->
+                <rect x="-20" y="-5.5" width="28" height="11" rx="5.5" fill="#2b2825"/>
+                <rect x="-14" y="-2.6" width="8" height="5.2" rx="2.6" fill="#b8352a" opacity=".8"/>
+            </g>
+        </svg>
+      </div>
+      <div class="busy-veil" id="busyVeil" hidden>
+        <span class="spin"></span>
+        <b>正在获取歌曲信息…</b>
+        <small id="busySub">准备中</small>
+      </div>
+    </div>
+
+    <section>
+      <div class="topbar">
+        <div class="srcswitch" id="srcSwitch">
+          <button id="srcDav">WebDAV</button>
+          <button id="srcJam">Jamendo</button>
+        </div>
+        <div class="modebtns">
+          <button class="iconbtn sm modeopt" id="hideInfo" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2.2 12S6 5.6 12 5.6 21.8 12 21.8 12 18 18.4 12 18.4 2.2 12 2.2 12Z"/>
+              <circle cx="12" cy="12" r="2.9"/>
+              <path d="M4 20 20 4"/>
+            </svg>
+          </button>
+          <button class="iconbtn sm modeopt" id="randStart" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3.6" y="3.6" width="16.8" height="16.8" rx="4.2"/>
+              <circle cx="8.6" cy="8.6" r="1.25" fill="currentColor" stroke="none"/>
+              <circle cx="12" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+              <circle cx="15.4" cy="15.4" r="1.25" fill="currentColor" stroke="none"/>
+            </svg>
+          </button>
+          <button class="iconbtn" id="modeGuess" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/>
+              <path d="M9.3 9.3a2.8 2.8 0 1 1 3.5 3.1c-.7.2-1 .8-1 1.5v.3"/>
+              <circle cx="11.8" cy="17.4" r="1" fill="currentColor" stroke="none"/>
+            </svg>
+          </button>
+          <button class="iconbtn" id="modeShuffle" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 7h3.4c1.3 0 2.4.6 3.1 1.7l4.4 6.6c.7 1.1 1.8 1.7 3.1 1.7H21"/>
+              <path d="M18 14l3 3-3 3"/>
+              <path d="M3 17h3.4c1.3 0 2.4-.6 3.1-1.7l.8-1.2"/>
+              <path d="M13.7 9.7l.8-1.2c.7-1.1 1.8-1.7 3.1-1.7H21"/>
+              <path d="M18 4l3 3-3 3"/>
+            </svg>
+          </button>
+          <!-- 主题钮：三态三枚图标，按钮上的 data-mode 换图标（换 DOM 会抖一下） -->
+          <button class="iconbtn themebtn" id="btnTheme" data-theme-toggle type="button" aria-label="主题：跟随系统">
+            <svg class="ic ic-auto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="8.6"/>
+              <path d="M12 3.4a8.6 8.6 0 0 0 0 17.2Z" fill="currentColor" stroke="none"/>
+            </svg>
+            <svg class="ic ic-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4.2"/>
+              <path d="M12 2.6v2.6M12 18.8v2.6M2.6 12h2.6M18.8 12h2.6M5.3 5.3l1.9 1.9M16.8 16.8l1.9 1.9M18.7 5.3l-1.9 1.9M7.2 16.8l-1.9 1.9"/>
+            </svg>
+            <svg class="ic ic-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M20 14.4A8.6 8.6 0 0 1 9.6 4 8.6 8.6 0 1 0 20 14.4Z"/>
+            </svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="badges">
+        <span class="era" id="era">—</span>
+        <span class="durbadge" id="durBadge">—</span>
+      </div>
+      <div class="songinfo">
+        <h1 class="title" id="title">正在取歌…</h1>
+        <p class="artist" id="artist">—</p>
+        <p class="album" id="album">—</p>
+        <!-- 歌名容器右上角的报错钮（ADR-0022） -->
+        <div class="songtools">
+          <button class="iconbtn sm" id="btnCorrection" hidden aria-label="报错"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.8v5"/><path d="M12 15.8h.01"/></svg></button>
+        </div>
+      </div>
+
+      <div class="fields">
+        <div class="field">
+          <label for="start">起始时间</label>
+          <div class="mm-ss">
+            <input id="start" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="起始时间（分秒）" value="00:00" />
+            <span class="unit">分 : 秒</span>
+          </div>
+        </div>
+        <div class="field">
+          <label for="dur">播放时长（秒）</label>
+          <input id="dur" type="number" min="1" step="1" value="5" aria-label="播放时长秒数" />
+        </div>
+      </div>
+
+      <div class="actions">
+        <button class="play neutral" id="prev" disabled aria-label="上一首">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M6.2 4.8h2.2v14.4H6.2zM19.2 5.6v12.8L9.1 12z"/>
+          </svg>
+        </button>
+        <button class="play" id="play" disabled aria-label="播放" data-face="idle" data-glyph="tri"><span class="picon">▶</span></button>
+        <button class="play neutral" id="next" aria-label="下一首">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M15.6 4.8h2.2v14.4h-2.2zM4.8 5.6v12.8L14.9 12z"/>
+          </svg>
+        </button>
+        <button class="next practicebtn" id="chorus" disabled>♪ 播放副歌</button>
+      </div>
+
+      <div class="timeline">
+        <div class="tl-wrap" id="tlWrap">
+          <div class="tl-track" id="tlTrack">
+            <div class="tl-played" id="tlPlayed"></div>
+            <div class="tl-seg" id="tlSeg"></div>
+            <div class="tl-hover" id="tlHover"></div>
+            <div class="tl-head" id="tlHead"></div>
+          </div>
+          <div class="tl-tip" id="tlTip">0:00</div>
+        </div>
+        <div class="tl-labels">
+          <span>起点 <b id="tlStart">0:00</b></span>
+          <span>终点 <b id="tlEnd">0:00</b></span>
+          <span>全曲 <b id="tlTotal">0:00</b></span>
+        </div>
+      </div>
+
+      <p class="status" id="status">准备中…</p>
+
+      <details class="settings" id="settingsBox">
+        <summary id="settingsSummary">音源设置</summary>
+
+        <div class="tabpanel" data-panel="dav">
+          <div class="settings-body" id="davForm">
+            <input id="davUrl" class="wide" placeholder="曲库文件夹地址（WebDAV 目录，要带完整路径）" spellcheck="false" autocomplete="off" />
+            <input id="davUser" placeholder="用户名" spellcheck="false" autocomplete="off" />
+            <input id="davPass" type="password" placeholder="密码" spellcheck="false" autocomplete="off" />
+            <button id="davConnect">连接并扫描</button>
+            <button id="davRescan" class="ghost">重新扫描</button>
+            <button id="davScrape" class="ghost">重新刮削</button>
+            <button id="davCorrections" class="ghost" disabled>查看纠错列表</button>
+            <button id="davClear" class="ghost">清除凭据</button>
+            <label class="settings-row" for="nameOrder">
+              文件名次序
+              <select id="nameOrder">
+                <option value="artist">歌手 - 歌名.mp3</option>
+                <option value="title">歌名 - 歌手.mp3</option>
+              </select>
+            </label>
+            <p class="settings-note" id="nameOrderNote">读曲库时会自动判断（标签里的歌名对得上文件名哪一边就按哪边），判断错了就在这里改，改完点「重新刮削」。</p>
+            <p class="settings-note">
+              填曲库<strong>文件夹</strong>的地址，页面会递归列出里面的音频文件当曲库，随机抽一首来播。
+              账号密码只存在本机浏览器 localStorage 里，点「清除凭据」即可抹掉。
+            </p>
+            <p class="settings-note" id="davEnvNote">服务器环境变量里的曲库（<code>DAV_URL</code> / <code>DAV_USER</code>）会帮你把地址和用户名先填好（密码不填），改完点「连接并扫描」就行。</p>
+            <p class="settings-note" id="davInfo"></p>
+            <details id="davMissingBox" hidden>
+              <summary id="davMissingSummary">没刮到封面的歌</summary>
+              <pre id="davMissing"></pre>
+              <button id="davMissingSave" class="ghost">下载清单</button>
+            </details>
+          </div>
+        </div>
+
+        <div class="tabpanel" data-panel="jamendo" hidden>
+          <div class="settings-body">
+            <input id="cid" placeholder="Jamendo Client ID（在 devportal.jamendo.com 注册应用后拿到）" spellcheck="false" autocomplete="off" />
+            <button id="cidSave">保存</button>
+            <p class="settings-note">
+              注册地址：<a href="https://devportal.jamendo.com/" target="_blank" rel="noreferrer">devportal.jamendo.com</a>。Client ID 只存在本机浏览器 localStorage 里。
+            </p>
+          </div>
+        </div>
+        <p class="version-line">服务端 <span id="srvVersion">—</span></p>
+      </details>
+    </section>
+
+    <!-- 页脚一行（ADR-0027）：版本号在这儿，点开是全部更新记录。版本号本身由 js/release-ui.mjs 填。 -->
+    <footer class="pagefoot">
+      <span class="verwrap">
+        <button type="button" id="appVer" class="verchip">v—</button>
+      </span>
+      <a class="vergh" id="verGh" target="_blank" rel="noreferrer" aria-label="GitHub 仓库"></a>
+    </footer>
+  </main>
+  </div>
+
+  <audio id="audio" preload="metadata"></audio>
+
+<script type="module">
+// 单机模式：把核心模块接起来。
+// 核心逻辑（WebDAV 曲库、刮削、唱机播放、猜歌模式）都在 js/ 下的模块里，单排页 solo.html、拍卖页 bid.html 用的是同一份。
+import { lsGet, lsSet } from './js/util.js';
+import { createDavClient, LS_DAV, LS_DAV_LIB, LS_DAV_SCRAPED, LS_DAV_META, nameOrder, setNameOrder } from './js/dav.js';
+import { createPlayer, createStatusLine } from './js/player.js';
+import { createGuessModes } from './js/guess.js';
+import { fetchJamendo, LS_CID } from './js/jamendo.js';
+import { isHotkey } from './js/hotkeys.mjs';
+import { installTips } from './js/tips.mjs';
+import { installTheme } from './js/theme.mjs';
+import { createCorrectionDialog, createCorrectionList } from './js/corrections.mjs';   // 报错 + 纠错列表（ADR-0022）
+import { APP_VERSION } from './js/version.mjs';          // 版本号：全仓库只有 js/version.mjs 这一处手写（ADR-0027）
+import { installReleaseUI } from './js/release-ui.mjs';  // 页脚版本号 + 更新记录弹层（ADR-0027）
+
+const $ = (s) => document.querySelector(s);
+const audio = $('#audio');
+const els = {
+  platter: $('#platter'), art: $('#art'), tonearm: $('#tonearm'),
+  era: $('#era'), durBadge: $('#durBadge'), title: $('#title'), artist: $('#artist'), album: $('#album'),
+  start: $('#start'), dur: $('#dur'),
+  play: $('#play'), next: $('#next'), prev: $('#prev'), status: $('#status'),
+  tlPlayed: $('#tlPlayed'), tlSeg: $('#tlSeg'), tlHead: $('#tlHead'),
+  tlWrap: $('#tlWrap'), tlTrack: $('#tlTrack'), tlHover: $('#tlHover'), tlTip: $('#tlTip'),
+  tlStart: $('#tlStart'), tlEnd: $('#tlEnd'), tlTotal: $('#tlTotal'),
+  srcJam: $('#srcJam'), srcDav: $('#srcDav'), chorus: $('#chorus'),
+  modeGuess: $('#modeGuess'), modeShuffle: $('#modeShuffle'),
+  hideInfo: $('#hideInfo'), randStart: $('#randStart'),
+  cid: $('#cid'), cidSave: $('#cidSave'),
+  davUrl: $('#davUrl'), davUser: $('#davUser'), davPass: $('#davPass'),
+  davConnect: $('#davConnect'), davRescan: $('#davRescan'), davScrape: $('#davScrape'), davClear: $('#davClear'), davInfo: $('#davInfo'),
+  davCorrections: $('#davCorrections'),
+  btnCorrection: $('#btnCorrection'),
+  nameOrder: $('#nameOrder'), nameOrderNote: $('#nameOrderNote'),
+  davEnvNote: $('#davEnvNote'),
+  srvVersion: $('#srvVersion'),
+  davMissingBox: $('#davMissingBox'), davMissingSummary: $('#davMissingSummary'), davMissing: $('#davMissing'), davMissingSave: $('#davMissingSave'),
+  busyVeil: $('#busyVeil'), busySub: $('#busySub')
+};
+
+let source = 'webdav';   // 'webdav' | 'jamendo'
+let player = null;
+let modes = null;
+
+// 状态行：失败提示不会被随后的「正在取歌…」盖掉，且说了要重试 →「下一首」就点得动（规则在 js/player.js 里）
+const setStatus = createStatusLine(els);
+
+// 整库刮削期间锁住所有交互
+function setBusy(on, sub) {
+  document.body.classList.toggle('busy', on);
+  els.busyVeil.hidden = !on;
+  if (sub != null) els.busySub.textContent = sub;
+  const sh = !!(modes && modes.shuffleOn);
+  els.start.disabled = on || sh; els.dur.disabled = on || sh;
+  els.next.disabled = on; els.srcJam.disabled = on; els.srcDav.disabled = on;
+  els.play.disabled = on; els.chorus.disabled = on || sh;
+  if (player) player.busy = on;
+}
+
+// 「没刮到封面的歌」清单：设置区里展开看，也能下载成 txt
+function renderMissing(list) {
+  if (!list.length) {
+    els.davMissingBox.hidden = true;
+    els.davMissing.textContent = '';
+    return;
+  }
+  els.davMissingBox.hidden = false;
+  els.davMissingSummary.textContent = `没刮到封面的歌（${list.length} 首）`;
+  els.davMissing.textContent = list.slice(0, 300).map((p) => `${p.title}\n    ${p.why}`).join('\n');
+  const broken = list.find((p) => /读取失败/.test(p.why || ''));   // 缺件里「读不出来」的 → 状态行也说一句
+  if (broken) setStatus(`取歌失败：${broken.why} — 点「下一首」重试`, true);
+  els.davMissingSave.onclick = () => {
+    const text = list.map((p) => `${p.rel}\t${p.title}\t${p.why}`).join('\n');
+    const blob = new Blob([`没刮到封面的歌（${list.length} 首）\n${text}\n`], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'missing-covers.txt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+  };
+}
+
+/* ================= WebDAV 曲库 ================= */
+const dav = createDavClient({
+  onStatus: setStatus,
+  onBusy: setBusy,
+  onInfo: (t) => { els.davInfo.textContent = t; },
+  onMissing: renderMissing
+});
+
+/* ================= 报错 / 纠错列表（ADR-0022） =================
+   单机模式这边是曲库主人：报错的窗口是弹自己的曲库，收件箱（列表）也是自己的。
+   房间那边（在线模式）只报不处理 —— 那里没有曲库。 */
+const correctionDialog = createCorrectionDialog({
+  onSubmit: async (fields) => {
+    const song = player.song || {};
+    if (!song.rel) throw new Error('这首歌没有曲库里的位置，报不了');
+    if (!dav.sid) throw new Error('还没连上曲库，报不了');
+    const body = JSON.stringify({
+      rel: song.rel,
+      title: song.title || '',
+      artist: song.artist || '',
+      fields
+    });
+    const ask = () => fetch('/api/corrections', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-dav-sid': dav.sid },
+      body
+    });
+    let res = await ask();
+    // 服务重启过 ⇒ 服务端的会话没了（会话在内存里）⇒ 重建一个再试一次
+    if (res.status === 410) {
+      await davSessionRefresh();
+      res = await ask();
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) throw new Error(data.error || `提交失败（${res.status}）`);
+    setStatus('报上去了：在「查看纠错列表」里处理它');
+  }
+});
+const correctionList = createCorrectionList({
+  getSid: () => dav.sid,
+  getJson: (rel) => dav.fetchMeta(rel),
+  onSessionExpired: () => davSessionRefresh(),
+  onSaved: async (row) => {
+    // 改好的值已经写进曲库那份 json（by:'manual'）—— 现在把本机这边也对齐：
+    // ① 这首歌进「主人纠过」名单：以后不再被重新刮削；② 本机缓存里是改之前的值，
+    //    换成曲库那份新的（页面显示的就是这份缓存）；③ 正在放的就是这首歌的话，
+    //    屏幕上的歌名/歌手立刻换成新的
+    await refreshManualRels();
+    if (row && row.rel) {
+      // 曲库里那份是最终答案：抄进本机缓存。读不到就退一步把旧缓存丢掉
+      // （宁可让这一首重新读一次，也不能让改之前的值留在页面上）
+      const side = await dav.fetchMeta(row.rel).catch(() => null);
+      if (side) dav.setCachedMeta(row.rel, side);
+      else dav.forgetMeta(row.rel);
+    }
+    let shown = false;
+    if (row && player.song && player.song.rel === row.rel) shown = await player.refreshMeta();
+    setStatus(shown ? '改好了，这首歌的信息已经更新' : '改好了，下次放这首歌就是新信息');
+  },
+  onIgnored: () => setStatus('这条不用管了，已经作废'),
+  onError: (msg) => setStatus(msg, true)
+});
+// 已手动纠过的歌：这些歌以后不会再被重新刮削（名单从服务器拿，ADR-0022）
+// 服务端的会话在内存里，服务一重启就全没了 ⇒ 410 就重建一个再来一次
+async function davSessionRefresh() {
+  try {
+    await dav.dropSession();
+    await dav.session();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+async function refreshManualRels() {
+  if (!dav.sid) return;
+  const ask = () => fetch('/api/corrections', { headers: { 'x-dav-sid': dav.sid } });
+  let res;
+  try { res = await ask(); } catch (e) { return; }
+  if (res.status === 410) {
+    if (!await davSessionRefresh()) return;
+    try { res = await ask(); } catch (e) { return; }
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.ok) return;
+  // 「已手动纠过」的名单：applied_at > 0 的那些（改过一次就一直算数，
+  // 哪怕它又被报了一次、还在等着处理）
+  const rels = new Set((data.rows || []).filter((r) => Number(r.appliedAt) > 0).map((r) => r.rel));
+  dav.setManualRels(rels);
+}
+els.btnCorrection.addEventListener('click', () => {
+  const song = player.song || {};
+  if (!song.rel) { setStatus('这首歌没有曲库里的位置，报不了'); return; }
+  correctionDialog.open({ title: song.title || '', artist: song.artist || '', year: song.year || '' });
+});
+els.davCorrections.addEventListener('click', async () => {
+  if (!dav.sid) { setStatus('还没连上曲库，连上了才能看纠错列表'); return; }
+  await correctionList.open();
+});
+
+/* ================= 唱机播放器 + 播放模式 ================= */
+player = createPlayer({
+  els, audio, dav,
+  getJamendo: fetchJamendo,
+  setStatus,
+  getSource: () => source
+});
+modes = createGuessModes({ player, els, setStatus });
+window.__player = player;   // 调试用：自测脚本靠它读播放器内部状态
+window.dav = dav;           // 调试用：控制台里能直接查曲库那份 json（window.dav.fetchMeta('…')）
+player.state.modes = modes;
+modes.bind();
+player.bind();
+
+/* ================= 音源切换与设置 ================= */
+function setSettingsTab(name) {
+  document.querySelectorAll('[data-panel]').forEach((p) => { p.hidden = p.dataset.panel !== name; });
+}
+function setSource(src, defer) {
+  source = src;
+  els.srcJam.classList.toggle('on', src === 'jamendo');
+  els.srcDav.classList.toggle('on', src === 'webdav');
+  setSettingsTab(src === 'webdav' ? 'dav' : 'jamendo');
+  player.resetStart();
+  if (defer) return;
+  if (src === 'webdav' && !dav.library.length) {
+    // 还没连上 WebDAV：先让用户去设置里填地址和账号
+    setStatus('在「⚙ 音源设置 → WebDAV」里填曲库地址和账号，点「连接并扫描」');
+    return;
+  }
+  player.loadSong();
+}
+els.srcJam.addEventListener('click', () => setSource('jamendo'));
+els.srcDav.addEventListener('click', () => setSource('webdav'));
+
+// 按钮提示（GTS-39 · ADR-0020）：鼠标停在按钮上（或键盘聚焦它）弹出一句说明，
+// 绑了键的还带一个键位徽章。徽章上的键来自 js/hotkeys.mjs —— 和下面认的键是同一份。
+installTips();
+
+// 主题（ADR-0024）：把主题钮接上（首帧颜色在 <head> 的内联脚本里已经定好，
+// 这里只负责钮上的图标和点一下换一套）
+installTheme();
+
+// 快捷键：空格 = 播放/暂停，Ctrl + ← = 上一首，Ctrl + → = 下一首，
+// Ctrl + Shift + 空格 = 播放副歌（和在线模式里「重播这一段 / 暂停副歌」同一条，手不用换）
+// 键位本身查 js/hotkeys.mjs 那张表：提示上写的键位与这里认的键位同源。
+document.addEventListener('keydown', (e) => {
+  const tag = (e.target && e.target.tagName) || '';
+  const inField = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target && e.target.isContentEditable);
+  if (isHotkey(e, 'machine.chorus')) {
+    e.preventDefault();
+    if (els.chorus && !els.chorus.disabled) els.chorus.click();   // 和点那颗「♪ 播放副歌」完全一样
+    return;
+  }
+  if (isHotkey(e, 'machine.prevSong')) { e.preventDefault(); player.prevSong(); return; }
+  if (isHotkey(e, 'machine.nextSong')) { e.preventDefault(); player.nextSong(); return; }
+  if (inField) return;
+  if (isHotkey(e, 'machine.playPause')) {
+    if (tag === 'BUTTON') return;   // 焦点在按钮上时交给浏览器
+    e.preventDefault();
+    if (!player.song || els.play.disabled) return;
+    player.togglePlayback();   // 没在放 ⇒ 放；在放 ⇒ 暂停；暂停着 ⇒ 继续（GTS-43）
+  }
+});
+// 鼠标点完按钮不留在焦点上，这样空格才能当“播放/暂停”用（键盘触发的点击 detail=0，不受影响）
+document.addEventListener('click', (e) => {
+  const btn = e.target && e.target.closest ? e.target.closest('button') : null;
+  if (btn && e.detail > 0) btn.blur();
+});
+
+/* ================= 设置区 ================= */
+els.cid.value = (lsGet(LS_CID) || '');
+els.cidSave.addEventListener('click', () => {
+  const v = els.cid.value.trim();
+  lsSet(LS_CID, v || null);
+  els.cidSave.textContent = v ? '已保存 ✓' : '已保存';
+  setTimeout(() => { els.cidSave.textContent = '保存'; }, 1600);
+  if (source === 'jamendo') { player.resetStart(); player.loadSong(); }
+});
+
+const cfg = dav.cfg();
+els.davUrl.value = cfg.url;
+els.davUser.value = cfg.user;
+els.davPass.value = cfg.pass;
+dav.restoreLibrary();
+
+// 服务器环境变量里的曲库（DAV_URL / DAV_USER）：只拿来**预填**地址和用户名，
+// 密码永远不预填（密码不出服务端，GET /dav/config 也不给）。
+// 本机填过的优先：只填空着的那些格子。
+fetch('/dav/config').then((r) => (r.ok ? r.json() : null)).then((c) => {
+  if (!c || !c.configured) return;
+  let touched = false;
+  if (!els.davUrl.value.trim() && c.url) { els.davUrl.value = c.url; touched = true; }
+  if (!els.davUser.value.trim() && c.user) { els.davUser.value = c.user; touched = true; }
+  if (touched) els.davInfo.textContent = '已从服务器环境变量预填曲库地址和用户名（密码还得自己填），填完点「连接并扫描」';
+}).catch(() => {});
+
+// 单机模式的曲库还是用这里填的地址和账号（上面的环境变量只帮忙**预填**地址和用户名，
+// 密码永远不预填）；DAV_URL / DAV_USER / DAV_PASS 本身是给「单排模式」solo.html
+// 和「拍卖模式」bid.html 用的。
+function escapeHtml(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+}
+
+// 上游偶尔在 TLS 握手时掐断连接（几十秒后自愈），连接阶段自动重试几次
+async function davConnectWithRetry(attempts = 4) {
+  let last;
+  for (let i = 1; i <= attempts; i++) {
+    try {
+      return await dav.session();
+    } catch (e) {
+      last = e;
+      const tls = /TLS|socket disconnected|handshake|ECONNRESET/i.test(e.message);
+      if (!tls || i === attempts) throw e;
+      els.davInfo.textContent = `连接被掐断（第 ${i} 次），几秒后自动重试…`;
+      await new Promise((r) => setTimeout(r, 4000));
+    }
+  }
+  throw last;
+}
+
+async function connectDav() {
+  if (dav.scraping) return;
+  if (!els.davUrl.value.trim()) {
+    els.davInfo.textContent = '先填曲库文件夹地址（单机模式不用服务器环境变量里的曲库，那是给单排 / 拍卖模式的）';
+    els.davUrl.focus();
+    return;
+  }
+  lsSet(LS_DAV, { url: els.davUrl.value.trim(), user: els.davUser.value.trim(), pass: els.davPass.value });
+  await dav.dropSession();
+  dav.library = [];
+  dav.bag = [];
+  els.davInfo.textContent = '正在连接…';
+  try {
+    await davConnectWithRetry();
+    els.davInfo.textContent = '已连接，正在扫描曲库…';
+    const files = await dav.scan();
+    dav.library = files;
+    lsSet(LS_DAV_LIB, { base: dav.base, files, at: Date.now() });
+    els.davInfo.textContent = `已连接 · 曲库 ${files.length} 首${dav.skipHint()}`;
+    els.davCorrections.disabled = false;   // 连上了才有曲库主人能看的东西
+    setSource('webdav', true);
+    player.resetStart();
+    await refreshManualRels();             // 先拿到「已手动纠过」的名单，刮削时跳过它们
+    await dav.scrapeLibrary(false);   // 整库刮削一遍，刮完才开放操作
+    player.loadSong();
+  } catch (e) {
+    const hint = /TLS|socket disconnected|handshake/i.test(e.message)
+      ? '（NAS 偶尔会掐掉 TLS 握手，过一会儿再点一次「连接并扫描」）'
+      : '';
+    els.davInfo.textContent = `连接失败：${e.message}${hint}`;
+  }
+}
+els.davConnect.addEventListener('click', () => connectDav());
+els.davRescan.addEventListener('click', () => connectDav());
+els.davScrape.addEventListener('click', async () => {
+  if (dav.scraping) return;
+  try { await davConnectWithRetry(); } catch (e) { els.davInfo.textContent = `连接失败：${e.message}`; return; }
+  await refreshManualRels();             // 已手动纠过的歌不刮（ADR-0022）
+  await dav.scrapeLibrary(true);
+  player.loadSong();
+});
+els.nameOrder.value = nameOrder();
+els.nameOrder.addEventListener('change', () => {
+  setNameOrder(els.nameOrder.value);
+  // 次序变了，之前拆出来的歌名/歌手都不作数了，缓存清掉，点「重新刮削」重来一遍
+  lsSet(LS_DAV_META, null);
+  els.nameOrderNote.textContent = els.nameOrder.value === 'title'
+    ? '现在按「歌名 - 歌手.mp3」拆文件名。点「重新刮削」把整库按新次序重来一遍。'
+    : '现在按「歌手 - 歌名.mp3」拆文件名。点「重新刮削」把整库按新次序重来一遍。';
+});
+els.davClear.addEventListener('click', async () => {
+  await dav.dropSession();
+  dav.clearAll();
+  dav.setManualRels([]);      // 凭据都没了，“已纠过”的名单也就作废了
+  els.davUrl.value = '';
+  els.davUser.value = '';
+  els.davPass.value = '';
+  els.davCorrections.disabled = true;
+  els.davInfo.textContent = '已清除本机保存的 WebDAV 凭据';
+});
+
+/* ================= 启动 ================= */
+setStatus('准备中…');
+// 页脚版本号 + 更新记录：换过版本之后的第一次进页面自动弹一次（ADR-0027）
+installReleaseUI({ chip: document.getElementById('appVer'), repoLink: document.getElementById('verGh'), version: APP_VERSION, prompt: 'modal' });
+// 服务端版本（serve.mjs 才有这个接口，纯静态服务器就保持 —）
+fetch('/version').then((r) => (r.ok ? r.json() : null)).then((v) => {
+  if (v && v.version) els.srvVersion.textContent = 'v' + v.version;
+}).catch(() => {});
+modes.restore();      // 记住上次的播放模式开关（猜歌模式和随机互斥，猜歌模式放最后）
+
+// 默认音源就是 WebDAV 曲库（顶部的音源按钮、设置面板都跟着它走）
+els.srcJam.classList.remove('on');
+els.srcDav.classList.add('on');
+setSettingsTab('dav');
+
+// 单机模式只用本机保存的曲库凭证（服务器环境变量里的曲库是给单排 / 拍卖模式用的）
+if (cfg.url) {
+  (async () => {
+    try {
+      await davConnectWithRetry();
+      if (!dav.library.length) {
+        els.davInfo.textContent = '已连接，正在扫描曲库…';
+        dav.library = await dav.scan();
+        lsSet(LS_DAV_LIB, { base: dav.base, files: dav.library, at: Date.now() });
+      }
+      els.davInfo.textContent = `已连接 · 曲库 ${dav.library.length} 首${dav.skipHint()}`;
+      els.davCorrections.disabled = false;
+      await refreshManualRels();             // 已手动纠过的歌不再被重新刮削（ADR-0022）
+      await dav.scrapeLibrary(false);   // 整库刮削一遍（已经刮过就跳过）
+    } catch (e) {
+      els.davInfo.textContent = `连接失败：${e.message}`;
+    }
+    player.loadSong();
+  })();
+} else {
+  // 还没配过 WebDAV：停在设置页，等用户填地址和账号
+  setStatus('在「⚙ 音源设置 → WebDAV」里填曲库地址和账号，点「连接并扫描」');
+}
+
+// 告诉测试脚本：模块已经接好了（模块脚本是延迟执行的，测试要等这个标记）
+document.body.dataset.appReady = '1';
+</script>
+
+</body>
+</html>

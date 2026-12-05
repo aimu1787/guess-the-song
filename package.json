@@ -1,0 +1,16 @@
+{
+  "name": "guess-the-song",
+  "version": "0.1.0",
+  "description": "歌er特熟：随机抽一首歌按起点与时长播，猜歌名；另有单排与拍卖的房间竞猜模式",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node serve.mjs",
+    "test": "node --test test/*.test.mjs",
+    "changelog": "node tools/gen-changelog.mjs",
+    "release:notes": "node tools/gen-release-notes.mjs"
+  }
+}

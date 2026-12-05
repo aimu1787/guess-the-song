@@ -1,0 +1,12 @@
+.git
+.gitignore
+.env
+.thinkrail
+test
+*.md
+
+# 仓库根比产品代码多出来的这些目录/文件，不挡掉就会进构建上下文
+.pi
+docs
+data
+AGENTS.md

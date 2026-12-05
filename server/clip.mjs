@@ -1,0 +1,396 @@
+// 服务端切片音频（SPEC 阶段 8 · S8-3）：既有房间音频端点上的「按秒切片」。这一层只管「切片与副歌」：
+// 参数解析、切片生成、缓存、副歌起点。曲库读取走 server/dav-proxy.mjs 的 davRead；副歌算法走 js/chorus-core.js
+// 的 chorusFromPcm（**不许复制第二份**：服务端与浏览器要同一函数同一组常量，`server/SPEC.md` 的「端点」一节）。顶层零副作用：不读 .env、
+// 不改 process.env、不建目录、不打印、不 spawn；配置、目录与 ffmpeg 探测都在**请求处理时**才做（与 server/env.mjs 一致）。
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { readConfig } from './env.mjs';
+import { davRead } from './dav-proxy.mjs';
+import { CHORUS_LEN, CHORUS_V, CLIP_BPS, CLIP_MAX_BYTES, chorusFromPcm } from '../js/chorus-core.js';
+
+// 切片的音频规格（`server/SPEC.md` 的「缓存」一节「常量写一次」的那一组）：码率、字节上限、单段秒数。
+// 码率与字节上限**不在本文件定义** —— 它们在 js/chorus-core.js（浏览器也要用：客户端靠码率
+// 分辨「一段」还是「整首代理」，见 `js/room-page/song.mjs` 的 looksLikeSegment）⇒ 数字只写一次。
+// 码率写死在那边 —— 缓存键与 content-length 都按它算；改码率就要把 CLIP_V 一起往上抬。
+// 切片的字节下限：低于它就算「没有音频帧」（→ 502，`server/SPEC.md` 的「端点」一节「不许空 200」）。**不是**「零字节」——ffmpeg 对
+// 超出歌长的 -ss 仍**退出 0** 并吐一个 45 字节的空容器（只有 ID3 头、没有帧）；最坏合法情形 d=1 秒 × 128 kbps ≈ 16 KB。
+export const CLIP_MIN_BYTES = 2048;
+// 单段最长秒数。必须 ≥ CHORUS_LEN（js/chorus-core.js 的 45），否则副歌（45 秒）装不进一段
+// —— `js/room-page/SPEC.md` 的「播放器接口」一节的 P7「不需要续块 chain」就靠这条成立。**两处同值**：js/chorus-core.js:20 / 本处。
+export const CLIP_MAX_SEC = 46;
+// 切片格式版本：切片口径或参数规则一变就 +1（老缓存自动作废；ffmpeg 版本也靠它作废）。CLIP_V=2：加 -vn 砍封面 —— 字节变了，「有没有封面」键里表达不了（「缓存」一节的「无法从键表达的变化」）。
+export const CLIP_V = 2;
+// info 报告的版本位（`server/SPEC.md` 的「缓存」一节）：进 info 缓存键。
+export const INFO_V = 1;
+// 副歌分析的超时（毫秒）：分析不出来就报「分析不出」，不许把请求挂死。
+export const ANALYZE_TIMEOUT_MS = 180000;
+// 单次请求允许覆盖的时长上限（秒）：t + d 超过它就是非法请求（400）。
+const CLIP_MAX_T_SEC = 86400;
+// 副歌分析的采样率：8 kHz 单声道 s16le（与浏览器端同一口径）。
+const ANALYZE_RATE = 8000;
+// 切片输出的采样率：44.1 kHz 单声道 128 kbps。
+const CLIP_RATE = 44100;
+// 每生成这么多片扫一次缓存目录（`server/SPEC.md` 的「缓存」一节）。
+const SWEEP_EVERY = 40;
+// ffmpeg 同时最多跑几个：再多的切片请求排队等（机器上的 CPU 有限，几个 ffmpeg 一起跑会互相拖慢）。
+const MAX_CLIP_JOBS = 2;
+// 正在切的那一段（键 → Promise）：同一段只切一次，几个端同时预取同一段也只跑一次 ffmpeg。
+const clipJobs = new Map();
+// 现在跑着几个 ffmpeg。
+let clipRunning = 0;
+// 等名额的队列：正式取插到预取前面（正式取优先，ADR-0004）。
+const clipWaiting = [];
+
+// 拿一个 ffmpeg 名额（预取排队尾，正式取插到预取前面）。
+function takeClipJob(prefetch) {
+  if (clipRunning < MAX_CLIP_JOBS) { clipRunning += 1; return Promise.resolve(); }
+  return new Promise((resolve) => {
+    const w = { prefetch: !!prefetch, resolve };
+    if (prefetch) clipWaiting.push(w);
+    else {
+      const i = clipWaiting.findIndex((x) => x.prefetch);
+      if (i >= 0) clipWaiting.splice(i, 0, w);
+      else clipWaiting.push(w);
+    }
+  });
+}
+
+// 干完了：把名额给队首（下一个等着的）。
+function giveClipJob() {
+  clipRunning = Math.max(0, clipRunning - 1);
+  const next = clipWaiting.shift();
+  if (next) { clipRunning += 1; next.resolve(); }
+}
+const PART_TTL_MS = 60 * 60 * 1000;   // .part 半成品能活多久（毫秒）：超过就当死掉的删掉
+
+// 一段必须装得下整个副歌（`server/SPEC.md` 的「端点」一节的断言，不许靠注释）：副歌 45 秒 ≤ 单段秒数。
+if (CLIP_MAX_SEC < CHORUS_LEN) throw new Error(`CLIP_MAX_SEC(${CLIP_MAX_SEC}) < CHORUS_LEN(${CHORUS_LEN})`);
+
+// 配置读一次就够：readConfig() 每次调用都会打一行曲库日志，不能每个请求都调一次。
+let cfgCache = null;
+function config() {
+  if (!cfgCache) cfgCache = readConfig();
+  return cfgCache;
+}
+
+// 切片缓存目录：建出来（幂等）。
+export async function ensureClipDir(dir) {
+  mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// 这一层的配置快照（`server/SPEC.md` 的「端点」一节要求的导出）：别的模块只读它，不自己再读一遍环境变量。
+export function clipConfig() {
+  const c = config();
+  return {
+    dir: c.clipDir, maxFiles: c.clipMaxFiles, keepFiles: c.clipKeepFiles,
+    bps: CLIP_BPS, maxBytes: CLIP_MAX_BYTES, maxSec: CLIP_MAX_SEC,
+    ffmpeg: c.ffmpegPath, usable: usable(),
+  };
+}
+
+// 缓存文件名：sha1("<rel>|<t>|<d>|<bps>|<rate>|<v>") 的前 24 位 + ".mp3"。键里**不含 sid**（换会话
+// 不重切）；**含采样率**（ffmpeg 的 -ar：一改字节就不同，不进键就会把旧字节当新的发出去）。
+export function clipKey(rel, t, d) {
+  const h = createHash('sha1').update(`${rel}|${t}|${d}|${CLIP_BPS}|${CLIP_RATE}|${CLIP_V}`).digest('hex');
+  return `${h.slice(0, 24)}.mp3`;
+}
+
+// 解析切片参数 → { mode, t, d, reason }：raw（没带参数 → 调用方**逐字**走原来的 proxyDav）
+// / info（?info=1）/ clip（?t=&d= 都给且合法）/ bad（参数不合法 → 400，reason 是给人看的短词）。
+export function parseClipParams(url) {
+  const q = url.searchParams;
+  const ts = q.get('t');
+  const ds = q.get('d');
+  const hasT = ts !== null && ts !== '';
+  const hasD = ds !== null && ds !== '';
+  const infoRaw = q.get('info');
+  const hasInfo = infoRaw !== null;
+  if (!hasT && !hasD && !hasInfo) return { mode: 'raw', t: null, d: null, reason: '' };
+  // info 只认字面 1（`server/SPEC.md` 的「端点」一节的规则）：别的值就是写错了，别当没看见。
+  if (hasInfo && infoRaw !== '1') return { mode: 'bad', t: null, d: null, reason: 'bad info' };
+  // info 与 t/d 不许同给：两套语义打架，判 400。
+  if (hasInfo && (hasT || hasD)) return { mode: 'bad', t: null, d: null, reason: 'info with t/d' };
+  // 这行写全 !hasT && !hasD 是故意的：把上面那条守卫拔掉做变异检验时，
+  // ?t=1&d=2&info=1 会落到下面的 clip 分支 —— 正好暴露「守卫一没就放行」的严重性。
+  if (hasInfo && !hasT && !hasD) return { mode: 'info', t: null, d: null, reason: '' };
+  if (!hasT || !hasD) return { mode: 'bad', t: null, d: null, reason: 'need t and d' };
+  const t = Number(ts);
+  const d = Number(ds);
+  if (!Number.isFinite(t) || !Number.isFinite(d)) return { mode: 'bad', t: null, d: null, reason: 'bad number' };
+  if (t < 0 || d < 0) return { mode: 'bad', t: null, d: null, reason: 'negative' };
+  // 夹取语义（`server/SPEC.md` 的「端点」一节的规则）：t 取整；d 夹到 [1, CLIP_MAX_SEC]（不是拒绝）。
+  const ti = Math.round(t);
+  const di = Math.min(CLIP_MAX_SEC, Math.max(1, Math.round(d)));
+  if (ti + di > CLIP_MAX_T_SEC) return { mode: 'bad', t: null, d: null, reason: 'too long' };
+  return { mode: 'clip', t: ti, d: di, reason: '' };
+}
+
+// ffmpeg 在不在：模块级只探一次（`server/SPEC.md` 的「降级三态」一节 —— 每请求 fork 一次 ffmpeg 会把首声拖垮）。
+let usableCache = null;
+export function usable() {
+  if (usableCache === null) {
+    const r = spawnSync(config().ffmpegPath, ['-version'], { stdio: 'ignore' });
+    usableCache = !r.error && r.status === 0;
+    if (!usableCache) console.info('[clip] 没找到 ffmpeg：音频按整首下载，慢网下开播会慢');
+  }
+  return usableCache;
+}
+
+// 跑一次 ffmpeg：stdin 喂字节、stdout 收字节；超时就杀掉进程（不许把请求挂死）。
+function ffmpegRun(args, input, timeoutMs = 0) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(config().ffmpegPath, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const out = [];
+    const err = [];
+    let timer = null;
+    if (timeoutMs > 0) timer = setTimeout(() => { try { p.kill('SIGKILL'); } catch { /* 已经退了 */ } }, timeoutMs);
+    p.stdout.on('data', (d) => out.push(d));
+    p.stderr.on('data', (data) => err.push(data));
+    p.on('error', (e) => { if (timer) clearTimeout(timer); reject(e); });
+    p.on('close', (code) => {
+      if (timer) clearTimeout(timer);
+      if (code !== 0) { reject(new Error(`ffmpeg 退出码 ${code}：${Buffer.concat(err).toString('utf8').slice(0, 200)}`)); return; }
+      resolve(Buffer.concat(out));
+    });
+    p.stdin.on('error', () => { /* ffmpeg 提前退出时 stdin 会 EPIPE，忽略 */ });
+    p.stdin.end(input || undefined);
+  });
+}
+
+// 分析一段音频：buf 是音频文件的原始字节（ffmpeg 自己认格式）。
+// 返回 { chorusAt, total }：chorusAt 是副歌起点（秒，整数；分析不出来是 null），total 是歌总长（秒）。
+// 副歌算法**只从 js/chorus-core.js 来**（服务端与浏览器同一函数同一组常量，`server/SPEC.md` 的「端点」一节）。
+export async function analyze(buf, rate = ANALYZE_RATE) {
+  const pcm = await ffmpegRun(
+    ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ac', '1', '-ar', String(rate), 'pipe:1'],
+    buf, ANALYZE_TIMEOUT_MS,
+  );
+  const n = Math.floor(pcm.length / 2);
+  const samples = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) samples[i] = pcm.readInt16LE(i * 2) / 32768;
+  const total = Math.round(n / rate);
+  if (total < CHORUS_LEN) return { chorusAt: null, total };   // 太短：没有副歌可说
+  try {
+    return { chorusAt: chorusFromPcm(samples, rate), total };
+  } catch (e) {
+    console.warn('[clip] 副歌起点算不出来：', String(e?.message || e));
+    return { chorusAt: null, total };
+  }
+}
+
+// info 报告的缓存文件名：sha1("<rel>|info|<INFO_V>|<CHORUS_V>") 前 24 位 + ".info.json"。
+// 键里**必须**带 CHORUS_V：改副歌算法不同步抬它，旧 info 会一直喂错的 chorusAt（`server/SPEC.md` 的「缓存」一节最容易踩的坑）。
+export function infoKey(rel) {
+  const h = createHash('sha1').update(`${rel}|info|${INFO_V}|${CHORUS_V}`).digest('hex');
+  return `${h.slice(0, 24)}.info.json`;
+}
+
+// 这一首的 info 缓存里有没有歌长（**精确值**：整首解码算出来的）：命中返回秒数，没有 / 缓存坏了返回 0。
+// 服务端自己拿歌长时用（server/duration.mjs）：命中 ⇒ 精确值（客户端后来说的数一样准）；
+// 不命中 ⇒ 去 ffprobe 探（那是**估计值**，VBR-无 Xing 的 mp3 会偏小 ⇒ 标出来，别拿它换段）。
+export function cachedTotalFor(rel) {
+  if (!rel) return 0;
+  try {
+    const cached = JSON.parse(readFileSync(join(config().clipDir, infoKey(rel)), 'utf8'));
+    return Math.round(Number(cached.total) || 0);
+  } catch { return 0; }   // 没有缓存 / 缓存坏了：当作「不知道」
+}
+
+// 写文件先写 .part 再 rename（同目录 ⇒ 原子）：不许让读的人看到半个文件。
+function writeAtomic(file, data) {
+  const part = `${file}.part`;
+  writeFileSync(part, data);
+  renameSync(part, file);
+}
+
+// info 的响应体（`server/SPEC.md` 的「端点」一节）：只有这三种形状。
+function infoJson(res, obj) {
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify(obj));
+}
+
+// 这一首的 info（总长 + 副歌起点）：命中缓存直接给；没有就现算一次并落缓存。
+// read / compute 允许外面塞（测试用），默认走 DAV 整首读取 + ffmpeg 整首解码。
+async function infoFor(rel, sess, read = davRead, compute = analyze) {
+  const cfg = config();
+  const file = join(cfg.clipDir, infoKey(rel));
+  await ensureClipDir(cfg.clipDir);
+  if (existsSync(file)) {
+    try {
+      const cached = JSON.parse(readFileSync(file, 'utf8'));
+      return { clip: true, total: cached.total ?? null, chorusAt: cached.chorusAt ?? null };
+    } catch { /* 缓存坏了：删掉重算 */ }
+    try { rmSync(file); } catch { /* 删不掉就算了 */ }
+  }
+  const src = Buffer.from(await read(sess, rel));
+  const r = await compute(src);
+  const payload = { clip: true, total: r.total ?? null, chorusAt: r.chorusAt ?? null };
+  writeAtomic(file, JSON.stringify(payload));
+  return payload;
+}
+
+// info 的在途（键 → Promise）：**同一首歌同时只算一次** —— 几个玩家一起问、或者服务端后台预热撞上
+// 客户端那一发，都等同一个 Promise：不重复下载整首、不重复整首解码（`server/SPEC.md` 的「缓存」一节）。
+const infoJobs = new Map();
+export function infoJob(rel, sess, read, compute) {
+  let job = infoJobs.get(rel);
+  if (job) return job;
+  const p = infoFor(rel, sess, read, compute)
+    .finally(() => { if (infoJobs.get(rel) === p) infoJobs.delete(rel); });
+  infoJobs.set(rel, p);
+  return p;
+}
+
+// 后台预热：抽到歌时就把这一首的 info 算好（`server/SPEC.md` 的「缓存」一节）——
+// 客户端那发 `?info=1` 于是多半是读缓存（毫秒级），不必在开局的关键路径上等整首下载 + 整首解码。
+export function warmInfo(sess, rel) {
+  if (!rel || !usable()) return Promise.resolve(null);
+  return infoJob(rel, sess).catch((e) => {
+    console.warn('[clip] 预热 info 失败：', rel, String(e?.message || e));
+    return null;
+  });
+}
+
+// ?info=1：报这首歌的副歌起点与总长（`server/SPEC.md` 的「端点」一节的三态体）。
+export async function serveInfo(req, res, { rel, sess, read }) {
+  if (!usable()) { infoJson(res, { clip: false, total: null, chorusAt: null }); return; }
+  try {
+    const payload = await infoJob(rel, sess, read);
+    infoJson(res, payload);
+  } catch (e) {
+    // 分析不出来是「这首文件的性质」，不是服务能力缺失：200 + 一行 warn，**不是** 502（`server/SPEC.md` 的「端点」一节）。
+    console.warn('[clip] 分析不出来：', rel, String(e?.message || e));
+    infoJson(res, { clip: true, total: null, chorusAt: null });
+  }
+}
+
+// 参数不合法（`server/SPEC.md` 的「端点」一节）：400 + text/plain + 体逐字 `bad clip`（不是 JSON）。
+export function badClip(res) {
+  res.writeHead(400, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end('bad clip');
+}
+
+// 发音频：命中缓存时按 Range 应（206/416），没 Range 就 200 整段（与 proxyDav 同口径）。
+function sendAudio(req, res, buf) {
+  const total = buf.length;
+  const head = { 'content-type': 'audio/mpeg', 'cache-control': 'private, max-age=86400', 'accept-ranges': 'bytes' };
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req?.headers?.range || '').trim());
+  if (m) {
+    let start = m[1] === '' ? null : Number(m[1]);
+    const end = m[2] === '' ? null : Number(m[2]);
+    if (start === null) start = end === null ? 0 : Math.max(0, total - end);  // 后缀范围 bytes=-N
+    const last = end === null || end >= total ? total - 1 : end;
+    if (!Number.isFinite(start) || start > last || start >= total) {
+      res.writeHead(416, { ...head, 'content-range': `bytes */${total}` });
+      res.end();
+      return;
+    }
+    const slice = buf.subarray(start, last + 1);
+    res.writeHead(206, { ...head, 'content-length': String(slice.length), 'content-range': `bytes ${start}-${last}/${total}` });
+    res.end(slice);
+    return;
+  }
+  res.writeHead(200, { ...head, 'content-length': String(total) });
+  res.end(buf);
+}
+
+// 每生成 40 片扫一次缓存目录（`server/SPEC.md` 的「缓存」一节）：切片文件超过上限就按「最久没用」（atimeMs || mtimeMs）删到保留线。
+let genCount = 0;
+function countClip() {
+  genCount += 1;
+  if (genCount % SWEEP_EVERY === 0) sweep();
+}
+
+function sweep() {
+  const cfg = config();
+  const now = Date.now();   // .part：写一半挂掉的半成品（writeAtomic 先写 .part 再 rename），mtime 超过 1 小时的删掉
+  try { for (const f of readdirSync(cfg.clipDir).filter((f) => f.endsWith('.part'))) {
+    try { if (now - statSync(join(cfg.clipDir, f)).mtimeMs > PART_TTL_MS) rmSync(join(cfg.clipDir, f)); } catch { /* 已经不在了 */ }
+  } } catch { /* 目录不在了 */ }
+  let names = [];
+  try { names = readdirSync(cfg.clipDir).filter((f) => f.endsWith('.mp3')); } catch { return; }
+  if (names.length <= cfg.clipMaxFiles) return;
+  const timed = names.map((f) => {
+    let at = 0;
+    try { const st = statSync(join(cfg.clipDir, f)); at = st.atimeMs || st.mtimeMs; } catch { /* 刚被删了 */ }
+    return { f, at };
+  }).sort((a, b) => a.at - b.at);
+  const drop = timed.length - cfg.clipKeepFiles;
+  for (let i = 0; i < drop; i += 1) {
+    try { rmSync(join(cfg.clipDir, timed[i].f)); } catch { /* 已经不在了 */ }
+  }
+}
+
+// 切不出来（`server/SPEC.md` 的「端点」一节）：502 + 固定文案，**不许**返回空的 200。
+function clipFail(res) {
+  res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
+  res.end(JSON.stringify({ ok: false, error: '切不出这一段：文件读不到，或者不是音频' }));
+}
+
+// 切一片：ffmpeg 从源音频里取 [t, t+d) 秒，编成 128 kbps 单声道 mp3（字节从 stdin 进、stdout 出）。`-vn` = 不要视频流：封面在源 mp3 里是 mjpeg attached-pic 流，不加 `-vn` 时 `-f mp3` 会把它**重编码成 PNG** 写进 ID3v2 APIC 帧 —— 多出来的字节随封面分辨率变（纯色 600×600 只 +2.4 KB，真照片才是 190 KB 级），不是固定值。
+function ffmpegClip(src, t, d) {
+  return ffmpegRun([
+    '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
+    '-ss', String(t), '-t', String(d), '-vn',
+    '-b:a', String(CLIP_BPS), '-ac', '1', '-ar', String(CLIP_RATE), '-f', 'mp3', 'pipe:1',
+  ], src, ANALYZE_TIMEOUT_MS);
+}
+
+// 切一片：?t=&d= → 200 audio/mpeg（命中缓存按 Range 应 206/416）；切不出来 → 502（不泄 500、不许空 200）。
+// 并发规矩（ADR-0004）：
+//   - 同一段只切一次（单飞）：几个人同时预取同一段，只跑一次 ffmpeg。
+//   - 正式取优先于预取：预取是「提前来取」，正式取是「到点要播的那一段」——
+//     后者永远排前面（弱网机器上几个 ffmpeg 一起跑会互相拖慢，实测三个请求 1.85 / 3.2 / 2.04 秒）。
+//   - ffmpeg 同时最多跑 MAX_CLIP_JOBS 个：再多的排队，不许把机器打满。
+export async function serveClip(req, res, { rel, t, d, sess }) {
+  const cfg = config();
+  const file = join(cfg.clipDir, clipKey(rel, t, d));
+  try {
+    await ensureClipDir(cfg.clipDir);
+    let buf = null;
+    if (existsSync(file)) buf = readFileSync(file);
+    if (!buf) {
+      buf = await cutClip(file, rel, t, d, sess, isPrefetchReq(req));
+    } else if (buf.length < CLIP_MIN_BYTES) throw new Error(`切不出这一段：缓存里只有 ${buf.length} 字节（低于下限 ${CLIP_MIN_BYTES}，没有音频帧）`);
+    sendAudio(req, res, buf);
+  } catch (e) {
+    console.error('[clip] 切片失败：', rel, String(e?.message || e));
+    if (res.headersSent) { try { res.destroy(); } catch {} }
+    else clipFail(res);
+  }
+}
+
+// 预取请求带这个头（客户端提前来取下一段时加）：服务端据此把它排到正式取后面。
+// 走请求头而不是 query 参数：query 会进 URL，浏览器缓存就按两个不同的 URL 存两份字节。
+function isPrefetchReq(req) {
+  const h = req && req.headers ? req.headers['x-gts-prefetch'] : '';
+  return !!h;
+}
+
+// 切一段（带单飞与排队）。同一段已经在切 ⇒ 等它切完，不重复跑 ffmpeg。
+async function cutClip(file, rel, t, d, sess, prefetch) {
+  const key = clipKey(rel, t, d);
+  let job = clipJobs.get(key);
+  if (!job) {
+    job = (async () => {
+      await takeClipJob(prefetch);
+      try {
+        const src = Buffer.from(await davRead(sess, rel));
+        const out = await ffmpegClip(src, t, d);
+        if (out.length < CLIP_MIN_BYTES) throw new Error(`切不出这一段：ffmpeg 只吐了 ${out.length} 字节（低于下限 ${CLIP_MIN_BYTES}，没有音频帧）`);
+        // 字节上限：超了就是「切不出来」（502），**不许**静默截断（`server/SPEC.md` 的「缓存」一节的 CLIP_MAX_BYTES）。
+        if (out.length > CLIP_MAX_BYTES) throw new Error(`切出的字节超上限：${out.length} > ${CLIP_MAX_BYTES}`);
+        writeAtomic(file, out);
+        countClip();
+        return out;
+      } finally { giveClipJob(); }
+    })();
+    clipJobs.set(key, job);
+    // 这一趟失败/结束以后，同一段下次再来重新切（缓存里没有成品）
+    job.catch(() => {}).then(() => { if (clipJobs.get(key) === job) clipJobs.delete(key); });
+  }
+  return job;
+}
