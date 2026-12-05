@@ -40,6 +40,8 @@ git tag -a v0.1.1 -m "v0.1.1" <main 的那个提交>
 git push origin v0.1.1
 
 # 3. 在 GitHub 上建 release：标题 v0.1.1，正文用 docs/releases/v0.1.1.md 的内容
+#    （那个文件正文直接从概述开始，没有版本号抬头与日期行 —— GitHub 页面自己显示那两样；
+#      所以 `gh release create v0.1.1 --notes-file docs/releases/v0.1.1.md` 直接可用）
 ```
 
 分支规矩：`dev` 是开发分支（日常改动都提交在这儿），`main` 是发布分支（受保护：任何人都不能直接推、不许 force push、不许删分支，包括管理员自己）。
@@ -97,7 +99,7 @@ export const RELEASES = [
 | `CHANGELOG.md` | `npm run changelog` | 进（生成物，别手改） |
 | `docs/releases/vX.Y.Z.md` | `npm run release:notes` | **不进**（`.gitignore` 里写着） |
 | 页面上的更新记录弹层 | 浏览器直接读 `js/changelog.mjs` | 进 |
-| GitHub release 正文 | 抄 `docs/releases/vX.Y.Z.md` | 不进 |
+| GitHub release 正文 | 抄 `docs/releases/vX.Y.Z.md`（原样贴，正文里没有版本号抬头与日期行） | 不进 |
 
 页面上的弹层与 `CHANGELOG.md` 是**同一份数据的两张脸** —— 改了 `js/changelog.mjs` 却忘了跑 `npm run changelog`，`npm test` 会红（`test/gts45-release.test.mjs`）。
 
@@ -109,7 +111,7 @@ export const RELEASES = [
 - [ ] `npm test` 全绿
 - [ ] `npm run release:notes` 跑过了，`docs/releases/vX.Y.Z.md` 在（本地文件，不进仓库）
 - [ ] tag 叫 `vX.Y.Z`（带 `v`），跟 `js/version.mjs` 里的版本号一致
-- [ ] GitHub release 的标题是 `vX.Y.Z`，正文用 `docs/releases/vX.Y.Z.md` 的内容
+- [ ] GitHub release 的标题是 `vX.Y.Z`，正文用 `docs/releases/vX.Y.Z.md` 的内容（原样贴，**别自己再补版本号与日期** —— GitHub 页面自己显示那两样）
 
 ## 六、发版之后
 

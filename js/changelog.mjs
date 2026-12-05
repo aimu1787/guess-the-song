@@ -17,7 +17,8 @@
  *     没有就整节不显示（别留一个空标题）。
  */
 
-/* GitHub 仓库地址：页脚里那颗 GitHub 图标钮、发版说明里的链接都指向它。 */
+/* GitHub 仓库地址：页脚里那颗 GitHub 图标钮指向它。发版说明里不放这个链接 ——
+ * 正文直接从概述开始，不带版本号抬头与日期行（GitHub release 页面自己显示那两样）。 */
 export const REPO_URL = 'https://github.com/aimu1787/guess-the-song';
 
 export const RELEASES = [

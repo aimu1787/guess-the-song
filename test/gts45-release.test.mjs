@@ -213,6 +213,16 @@ describe('CHANGELOG.md', () => {
     const without = renderReleaseNotes({ version: '9.9.9', date: '2030-01-01', groups: [], fixes: [], run: [] });
     assert.ok(!without.includes('贡献者'), '没有贡献者就别留那个标题');
   });
+
+  test('发版说明：正文不带版本号抬头与日期行', () => {
+    const rel = latestRelease();
+    const notes = renderReleaseNotes(rel);
+    assert.ok(!notes.includes(`v${rel.version}`), '正文里别再写版本号：GitHub release 页面自己显示');
+    assert.ok(!notes.includes(rel.date), '正文里别再写日期：GitHub release 页面自己显示');
+    assert.ok(notes.startsWith(rel.summary), '正文直接从概述开始');
+    // 更新记录（累积的那一份）不受影响：那里版本号与日期都要在
+    assert.ok(renderChangelog(RELEASES).includes(`## v${rel.version}（${rel.date}）`));
+  });
 });
 
 /* ------------------------------------------------------------------ *

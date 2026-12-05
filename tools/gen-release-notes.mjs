@@ -4,6 +4,9 @@
 // docs/releases/ 这个目录**不进版本库**（.gitignore 里写着）：发版说明是给自己
 // 留的档（贴到 GitHub release 上、或者直接发到群里），仓库里留 CHANGELOG.md 就够了。
 //
+// 产出的文件**不带版本号抬头与日期行**（GitHub release 页面自己显示这两样）
+// ⇒ 建 release 时 `gh release create v0.1.1 --notes-file docs/releases/v0.1.1.md` 直接可用。
+//
 // 数据在 js/changelog.mjs —— 那是唯一手写的一份（ADR-0027）。
 // 用法：
 //   node tools/gen-release-notes.mjs            用最新的一版
