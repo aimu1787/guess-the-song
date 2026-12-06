@@ -138,9 +138,9 @@ export function createPlayer(opts) {
     lastStop: null,        // 上一次「这一段放完」的记录：{ start, len, note, again }
     pendingRun: null,      // 取歌 / 刮削窗口里点下的换歌意图：窗口一结束补跑一次（连点只留最后一次）
     pendingTimer: null,    // 等窗口结束的轮询（刮削结束没有回调可挂，排队期间才存在）
-    clip: null,           // 片段模式：这一份音频覆盖歌里的 [t, t+d)（整首模式 = null）
-    mediaBase: 0,         // <audio> 里的 0 秒 = 歌里的第几秒（整首模式 = 0）
-    mediaSpan: 0,         // 这一份音频覆盖多少秒（0 = 整首）
+    clip: null,           // 片段模式：这一份音频覆盖歌里的 [t, t+d)（没装上片段 = null）
+    mediaBase: 0,         // <audio> 里的 0 秒 = 歌里的第几秒（没装上片段 = 0）
+    mediaSpan: 0,         // 这一份音频覆盖多少秒（0 = 不知道）
     paused: false,        // 用户按了暂停：这一段还在，只是没出声（继续＝从原处接着放）
     segStatus: '',        // 播放时写过的状态行文案（暂停后继续要把它写回去）
   };
@@ -344,13 +344,12 @@ export function createPlayer(opts) {
   }
 
   /* ================= 外部给歌（组队页用：歌、封面都来自房间） ================= */
-  // 一次下载两处用：{whole:true} 时先把整首歌拉成 bytes，播放走 blob URL，
-  // 算副歌起点直接解码这份 bytes —— 同一首歌不再从曲库下第二遍。
-  // 分析完就把 bytes 删掉（blob 自己还抱着自己要用的那份），下一首再清 blob。
-  const wholeCache = new Map();   // fetchSrc → ArrayBuffer（已经取完的）
+  // 外部给歌（房间页用）：歌、封面都来自房间。
+  //
+  // **这里没有整首那条路**（ADR-0044）：服务端硬依赖 ffmpeg，没有 ffmpeg 服务就起不来；
+  // 房间页的音频一律是「歌里的某一段」（?t=&d=），整首一个字节都不下。
+  // 单机页的整首连着放走的是 loadSong()（它自己那条路），跟这里没关系。
   const chorusJobs = new Map();    // 副歌 key → Promise（同一首只算一次：换歌时点两下不会排两趟解码）
-  const wholeTypes = new Map();   // fetchSrc → 这次取回来的 Content-Type（建 blob 时用）
-  const inflight = new Map();     // fetchSrc → Promise<{buf,type}>（正在取的：同一首绝不并发要两遍）
   let lastBlobUrl = '';
   // 同一份字节只建一个 blob URL：预取里量过时长 / 换段重设同一个 src 时都复用它，
   // 不然每设一次就是一个新的 blob:，看起来像「同一首请求了两遍」。
@@ -377,38 +376,6 @@ export function createPlayer(opts) {
     lastBlobUrl = made;
     return made;
   }
-  async function loadWhole(song) {
-    const url = song.fetchSrc || song.src;
-    // 倒计时里正在预取（prefetchSong）：等它那一份，绝不再发第二个请求 ——
-    // 这就是「倒计时数完了音频还没下完」时最容易重复回源的地方
-    const pending = inflight.get(url);
-    if (!wholeCache.has(url) && pending) {
-      try {
-        const got = await pending;
-        wholeCache.set(url, got.buf);
-        wholeTypes.set(url, got.type);
-      } catch { /* 预取失败就走下面那次正常的取法 */ }
-    }
-    // 倒计时里已经预取过（prefetchSong）：字节就在手边，不用再等网络
-    const cached = wholeCache.get(url);
-    if (cached) {
-      song.fetchSrc = url;
-      const type = wholeTypes.get(url) || 'audio/mpeg';
-      releaseBlob(url);
-      song.src = blobFor(url, cached, type);
-      return song;
-    }
-    const res = await fetch(url);
-    if (!res.ok) throw new Error(`取音频失败（HTTP ${res.status}）`);
-    const buf = await res.arrayBuffer();
-    wholeCache.set(url, buf);
-    song.fetchSrc = url;
-    const type = res.headers.get('content-type') || 'audio/mpeg';
-    releaseBlob(url);
-    song.src = blobFor(url, buf, type);
-    return song;
-  }
-
   /* ================= 片段模式（`js/room-page/SPEC.md` 的「播放器接口」一节 P1/P2/P3） ================= */
   // 片段模式：<audio> 里放的不是整首，而是歌里的某一段（t 起、d 长）。
   // 于是有两个时间：audio.currentTime（段内时间）和 songPos()（歌内时间）。
@@ -441,7 +408,7 @@ export function createPlayer(opts) {
   }
   // 歌里的某一秒是不是已经在手头这份音频里
   function inMedia(abs, pad = 0) {
-    if (!p.mediaSpan) return true;              // 整首：整首歌都在
+    if (!p.mediaSpan) return true;              // 不知道上界：不设限
     const a = Number(abs) || 0;
     return a >= p.mediaBase - pad && a <= p.mediaBase + p.mediaSpan + pad;
   }
@@ -463,28 +430,12 @@ export function createPlayer(opts) {
     p.clip = { t, d };
     p.mediaBase = t;
     p.mediaSpan = d;
-    audio.setAttribute('data-clip-base', String(t));    // 片段模式的标记（整首模式这个属性必须缺席）
+    audio.setAttribute('data-clip-base', String(t));    // 片段模式的标记（没装上片段时这个属性必须缺席）
     return true;
   }
-  // 回落整首：片段切不出来时走这条路（只回落这一次）
-  async function loadWholeMedia() {
-    const base = (p.song && (p.song.fetchSrc || p.song.src)) || '';
-    if (!base) return false;
-    const ready = once(audio, 'loadedmetadata').catch(() => {});
-    try { audio.src = base; audio.load(); } catch { return false; }
-    await Promise.race([ready, new Promise((r) => setTimeout(r, 10000))]);
-    p.clip = null;
-    p.mediaBase = 0;
-    p.mediaSpan = 0;
-    audio.removeAttribute('data-clip-base');
-    return true;
-  }
-
   async function setExternalSong(song, opts = {}) {
     if (!song) return null;
-    // 倒计时里预取过整首（prefetchSong 塞进 wholeCache）就直接用这份字节，
-    // 否则播放器会再按 Range 把它流式下载一遍 —— 一首歌两次回源就是这么来的。
-    // 先把上一首停掉、再把它从上一首的 blob 上摘下来：loadWhole() 之后会撤销上一首的
+    // 先把上一首停掉、再把它从上一首的 blob 上摘下来：换歌时浏览器会撤销上一首的
     // blob URL，而 <audio> 这时要是还指着它，浏览器会再请求一次那个地址 →
     // 控制台里就是 GET blob:… net::ERR_FILE_NOT_FOUND 和「音频加载失败」
     stopPlayback();
@@ -500,29 +451,25 @@ export function createPlayer(opts) {
       p.clip = clip;
       p.mediaBase = clip.t;
       p.mediaSpan = clip.d;
-      song.fetchSrc = song.fetchSrc || stripClipParams(song.src);   // 整首地址：切不出来时回落用
+      song.fetchSrc = song.fetchSrc || stripClipParams(song.src);   // 整首地址：切片段的地址从它拼
       // 已经预取到手的片段字节：直接建 blob 装进播放器（ADR-0003）。
       // P1「audio.src 直接指片段 URL」在这条上有例外：那份字节已经完整在手里，
       // 再让浏览器按同一个地址回源一次，起播就等于把网络延迟算进去。
       const bytes = clipBytes.get(song.src);
       if (bytes && bytes.byteLength) song.src = blobFor(song.src, bytes, 'audio/mpeg');
-      audio.setAttribute('data-clip-base', String(clip.t));          // 片段模式的标记（整首模式必须没有这个属性）
+      audio.setAttribute('data-clip-base', String(clip.t));          // 片段模式的标记（没装上片段时必须没有这个属性）
     } else {
+      // **没有整首模式**（ADR-0044）：房间页只装片段；这里只是把「整首地址」记下来
+      //（切片段的地址要从它拼出来），音频本身让 <audio> 按片段地址去取。
       p.clip = null;
       p.mediaBase = 0;
       p.mediaSpan = 0;
-      audio.removeAttribute('data-clip-base');                        // 整首模式：属性必须缺席（不是空串）
-      if (opts.whole || inflight.has(song.src) || wholeCache.has(song.src) || wholeCache.has(song.fetchSrc || '')) {
-        p.loading = true;
-        try { await loadWhole(song); } catch (e) { p.loading = false; throw e; }
-      } else {
-        song.fetchSrc = song.fetchSrc || song.src;
-      }
+      audio.removeAttribute('data-clip-base');                        // 没装上片段：属性必须缺席（不是空串）
+      song.fetchSrc = song.fetchSrc || song.src;
     }
     p.loading = true;
     p.song = song;
     // 只留这一首（和刚装进来的这一首）的字节，别把几十首攒着
-    for (const k of [...wholeCache.keys()]) if (k !== (song.fetchSrc || song.src)) wholeCache.delete(k);
     els.title.textContent = song.title || '—';
     els.artist.textContent = song.artist || '—';
     els.album.textContent = song.album
@@ -539,7 +486,7 @@ export function createPlayer(opts) {
     updateMediaSession();
     // 只清别人的 blob：这一首要用的那个（song.src 现在就指着它）必须留着。
     // 片段也可能是 blob（预取到手的片段字节，ADR-0003）⇒ 那种情况留 src 这个。
-    if (!opts.whole) releaseBlob(song.src.startsWith('blob:') ? song.src : (blobUrls.get(song.fetchSrc || '') || ''));
+    releaseBlob(song.src.startsWith('blob:') ? song.src : (blobUrls.get(song.fetchSrc || '') || ''));
     const ready = once(audio, 'loadedmetadata');
     let mediaErr = null;
     const readySafe = ready.catch((e) => { mediaErr = e; });   // 换歌时旧的 blob 被撤销会在这里 reject
@@ -552,7 +499,7 @@ export function createPlayer(opts) {
     clearTimeout(waitTimer);
     if (clip) {
       // 片段模式：audio.duration 只是这一段的长，不许写进 playable/total（`js/room-page/SPEC.md` 的「播放器接口」一节 P2）
-      if (mediaErr) { p.loading = false; throw mediaErr; }    // 切不出来 → 交给调用方回落整首
+      if (mediaErr) { p.loading = false; throw mediaErr; }    // 切不出来 → 交给调用方（没有整首可退，ADR-0044）
     } else if (isFinite(audio.duration) && audio.duration > 0) {
       p.song.playable = audio.duration;
       if (!p.song.total) p.song.total = audio.duration;
@@ -566,66 +513,6 @@ export function createPlayer(opts) {
     onSongChanged(p.song);
     p.loading = false;
     return p.song;
-  }
-
-  // 倒计时里先"取好"下一首：整首拉成 bytes 存在内存里（真换歌时 loadWhole 直接命中，
-  // 不再等网络），并用同一份字节的 blob URL 问一下 <audio> 有多长（不额外请求）。
-  // 返回这首歌的长度（秒），读不出来就是 0。
-  // 用 Web Audio 解一遍字节，量出秒数（不解出第二个 blob，也不发第二个请求）。
-  // decodeAudioData 会把传入的 ArrayBuffer 取走，所以给它的是一份拷贝。
-  async function durationOfBytes(buf) {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx || !buf || !buf.byteLength) return 0;
-    let ctx = null;
-    try {
-      ctx = new Ctx();
-      const audioBuf = await ctx.decodeAudioData(buf.slice(0));
-      const d = audioBuf && Number.isFinite(audioBuf.duration) ? Math.round(audioBuf.duration) : 0;
-      return d > 0 ? d : 0;
-    } catch { return 0; } finally { try { ctx && ctx.close(); } catch { /* ignore */ } }
-  }
-
-  async function prefetchSong(src) {
-    if (!src) return 0;
-    if (wholeCache.has(src)) return 0;
-    // 同一首只取一遍：已经在取就把那个 promise 还给调用方
-    const running = inflight.get(src);
-    if (running) { try { await running; } catch { /* 已经有人在取，失败也算这一次 */ } return 0; }
-    const job = (async () => {
-      const res = await fetch(src);
-      if (!res.ok) throw new Error(`取音频失败（HTTP ${res.status}）`);
-      return { buf: await res.arrayBuffer(), type: res.headers.get('content-type') || 'audio/mpeg' };
-    })();
-    inflight.set(src, job);
-    try {
-      const { buf, type } = await job;
-      wholeCache.set(src, buf);
-      wholeTypes.set(src, type);
-      // 字节一到位就把 blob URL 建好：猜歌阶段直接用这一个，不再新建 ——
-      // 浏览器里那次 blob: 请求因此发生在倒计时里，换歌时不会再多出来一次。
-      const url = blobFor(src, buf, type);
-      // 量时长用解码，不建临时 <audio>：临时元素会为同一个 blob 再发一次媒体请求，
-      // 看起来就像「同一首歌下载了两遍」。解码失败（少见）再退回临时元素。
-      const byDecode = await durationOfBytes(buf);
-      if (byDecode > 0) return byDecode;
-      const dur = await new Promise((resolve) => {
-        const a = new Audio();
-        let done = false;
-        const secs = () => (Number.isFinite(a.duration) ? Math.round(a.duration) : 0);
-        const finish = (v) => { if (done) return; done = true; resolve(v); };
-        // 字节已经在内存里（上面刚下完整首，播的时候用 blob，不会再走网络），
-        // 所以拿到元数据就算「这一首取好了」；canplay 先到就更快一些。
-        // 超时不能长：取好了却迟迟不报，服务端就一直停在副歌等人。
-        a.oncanplay = () => finish(secs());
-        a.onloadedmetadata = () => { if (secs() > 0) finish(secs()); };
-        a.onerror = () => finish(0);
-        setTimeout(() => finish(secs()), 4000);
-        a.preload = 'metadata';
-        a.src = url;
-      });
-      return dur;
-    } catch { return 0; }
-    finally { if (inflight.get(src) === job) inflight.delete(src); }
   }
 
   /* ================= 起点（单个输入框：确认时显示 01:23，编辑时显示 0123） ================= */
@@ -829,19 +716,14 @@ export function createPlayer(opts) {
     const hit = lsGet(key);
     if (hit && hit.v === CHORUS_V && hit.total === total && isFinite(hit.at)) return { at: hit.at, cached: true };
 
-    // 播放那一趟已经把这整首歌拉下来了（setExternalSong({whole:true})）：直接用它，不再下一次
-    let buf = wholeCache.get(song.fetchSrc || song.src);
-    if (buf) {
-      wholeCache.delete(song.fetchSrc || song.src);
-      if (!quiet) setStatus('正在分析音频…');
-    } else {
-      const res = await fetch(song.fetchSrc || song.src);
-      if (!res.ok) throw new Error(`取音频失败（HTTP ${res.status}）`);
-      // 副歌分析要把整首音频拉下来算能量（只有这里会下载整个文件；刮削只读文件头）
-      const size = Number(res.headers.get('content-length') || 0);
-      if (!quiet) setStatus(`正在分析音频（${size ? Math.round(size / 1048576) + ' MB' : '整首'}）…`);
-      buf = await res.arrayBuffer();
-    }
+    // 播放那一趟已经把这一整首歌拉下来了？—— 房间页没有整首那条路（ADR-0044），
+    // 所以这里**只可能**自己取（单机页的「♪ 播放副歌」走的就是这条）。
+    const res = await fetch(song.fetchSrc || song.src);
+    if (!res.ok) throw new Error(`取音频失败（HTTP ${res.status}）`);
+    // 副歌分析要把整首音频拉下来算能量（只有这里会下载整个文件；刮削只读文件头）
+    const size = Number(res.headers.get('content-length') || 0);
+    if (!quiet) setStatus(`正在分析音频（${size ? Math.round(size / 1048576) + ' MB' : '整首'}）…`);
+    const buf = await res.arrayBuffer();
     const Ctx = window.AudioContext || window.webkitAudioContext;
     if (!Ctx) throw new Error('这个浏览器不支持 Web Audio，算不了副歌');
     const ctx = new Ctx();
@@ -1159,7 +1041,7 @@ export function createPlayer(opts) {
 
     let clipped = false;
     // avail = 0 是「**不知道**这首歌多长」，不是「这首歌 0 秒」⇒ 只有真知道上界（avail > 0）才判越界。
-    // 不知道上界时宁可放出去让服务端回 400 / 502 再回落整首，也不拿一个假上界（片段长）去误判。
+    // 不知道上界时宁可放出去让服务端回 400 / 502，也不拿一个假上界（片段长）去误判。
     if (!full && avail > 0 && start >= avail) {
       setStatus(`起点 ${fmtTime(start)} 超出这首歌的长度（${fmtTime(avail)}）`, true);
       return;
@@ -1266,18 +1148,16 @@ export function createPlayer(opts) {
       let target = at;
       if (p.mediaSpan) {
         // 片段模式：这一段不一定在手头这份音频里（换段、换副歌都会跑到别处）——
-        // 不在就现取这一段（还是不整首下）；切不出来就回落整首（只回落这一次）。
+        // 不在就现取这一段（还是不整首下）；切不出来就**不出声**（没有整首可退，ADR-0044）。
         if (!inMedia(at, 0.3)) {
           const ok = await loadClipWindow(at, Math.min(len, CLIP_MAX_SEC));
           if (seq !== p.segSeq) return;                  // 等的时候又点了别的：这一段作废
           if (!ok) {
-            setStatus('这一段取不到，改下整首', true);
-            await loadWholeMedia();
-            if (seq !== p.segSeq) return;
-            target = at;
-          } else {
-            target = mediaTime(at);
+            // 这一段取不到 ⇒ 不出声（这一题照常计时、照常能猜、计分不受影响）。
+            setStatus('这一段取不到（这一题照常猜）', true);
+            return;
           }
+          target = mediaTime(at);
         } else {
           target = mediaTime(at);
         }
@@ -1445,9 +1325,9 @@ export function createPlayer(opts) {
     state: p,
     get song() { return p.song; },
     get seg() { return p.seg; },
-    get clip() { return p.clip; },            // 片段模式：{ t, d }（整首模式 = null）
+    get clip() { return p.clip; },            // 片段模式：{ t, d }（没装上片段 = null）
     get mediaBase() { return p.mediaBase; },  // <audio> 里的 0 秒 = 歌里的第几秒
-    get mediaSpan() { return p.mediaSpan; },  // 这一份音频覆盖多少秒（0 = 整首）
+    get mediaSpan() { return p.mediaSpan; },  // 这一份音频覆盖多少秒（0 = 不知道）
     get busy() { return p.busy; },
     set busy(v) { p.busy = v; },
     loadSong, maxStart, renderStart, startRawDigits, beginEditStart, confirmStart,
@@ -1461,7 +1341,7 @@ export function createPlayer(opts) {
     setMediaActions: (actions) => { mediaActions = actions || null; applyMediaActions(); },
     // 唱机中心的封面归播放器管：页面只报地址（setCover(url)），请求与样式都在这儿。
     setCover,
-    stopPlayback, setArm, playSegment, playSegmentAt, setExternalSong, prefetchSong, finish, playNextAuto, nextSong, prevSong, bind,
+    stopPlayback, setArm, playSegment, playSegmentAt, setExternalSong, finish, playNextAuto, nextSong, prevSong, bind,
     // 播放键的三态（单机页那颗大圆键）：暂停 / 继续 / 三态总入口（GTS-43）
     pausePlayback, resumePlayback, togglePlayback,
     // 片段层：songPos() 是「现在播到歌里第几秒」的唯一换算点；
@@ -1481,19 +1361,6 @@ export function createPlayer(opts) {
     },
     // 这段字节在不在手里（页面预取完想知道，不用再发一次请求）
     hasClipBytes: (url) => clipBytes.has(url),
-    // 把**整首**的字节记住（降级服务器把整首代理给片段地址时用）：url = 整首地址（不带 t/d）。
-    // 播放器的 `loadWhole` 会命中 wholeCache ⇒ 整首不用下两遍（认整首的那条路已经拿到字节了）。
-    // `type` 用响应头给的那个：曲库里不一定都是 mp3（flac / m4a / wav 都可能）⇒ 贴错
-    // content-type 浏览器多半解不出声（整轮无声）。
-    rememberWholeBytes: (url, bytes, type) => {
-      if (!url || !bytes || !bytes.byteLength) return false;
-      wholeCache.set(url, bytes);
-      wholeTypes.set(url, type || 'audio/mpeg');
-      return true;
-    },
-    // 整首字节已经在内存里时，直接从字节量长度：慢网下 <audio> 的 duration 可能是 NaN
-    //（VBR 的 mp3 没有头，浏览器一直算不出来），服务端就只能一直等歌长。
-    durationOfCached: async (src) => (src && wholeCache.has(src) ? durationOfBytes(wholeCache.get(src)) : 0),
     get audio() { return audio; },
     get els() { return els; },
   };

@@ -75,7 +75,6 @@ function mkPage() {
     stopPlayback() {},
     rememberClipBytes: (url) => { log.kept.push({ url }); return true; },
     hasClipBytes: (url) => log.kept.some((k) => k.url === url),
-    rememberWholeBytes: (url) => { log.kept.push({ url }); return true; },
     setPlayGate: () => {},
     // 封面归播放器管（见 js/room-page/SPEC.md「共享播放器与音频」）：页面只报地址
     setCover: (url) => { log.covers.push(url); },
