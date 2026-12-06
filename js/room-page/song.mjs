@@ -371,6 +371,10 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // **不限于最后 3 秒**（ADR-0011）：副歌一进来就去问下一首的信息 ⇒ 服务端拿到精确歌长
     // ⇒ 它的段起点定好 ⇒ 客户端拿到下一份快照就能取下一首的片段（慢慢取，别挤在 3 秒里）。
     if (s.phase === 'chorus' && s.nextSongId) prefetchNextSong(s);
+    // 下一首的**副歌片段**：换下一首的倒计时一开始就去取（ADR-0034）。
+    // 那时候下一首已经定了（快照里 nextSongAt 非 0 = 服务端定下了下一首、这一首的人都点了「进入下一首」）
+    // ⇒ 不会白下；再早不行（副歌一进来时下一首还没定，可能换歌 ⇒ 白下 745KB）。
+    prefetchNextChorusClip(s);
   }
 
   // 把这一首的音频装进播放器（只装、不出声）。
@@ -392,7 +396,16 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // 这一首还没装上（取音频失败 / 正在重试）：先别出声，等重试装好了再说
     const loadP = roomAudio.preload(s);
     currentFetch = loadP.catch(() => {});
-    if (!await loadP) return;
+    if (!await loadP) {
+      // 装不上 ⇒ 这一段暂时没声（roomAudio 自己会重试），但**不许把后面的预取一起带走**：
+      // 下一段与副歌片段是这一题后面要用的 —— 一句 return 把它们一起消掉，
+      // 换段那一刻就得现取、副歌也得现取（ADR-0034 修的正是这个洞）。
+      const skew0 = h.serverSkew ? h.serverSkew(s) : clockSkewOf(s);
+      const nextP0 = startNextSegmentPrefetch(s);
+      chainChorusClip(s, nextP0);
+      scheduleSegmentRetry(s, skew0);
+      return;
+    }
     if (h.onAfterPreload) h.onAfterPreload(s);
     // 加载这段时间里（或者刚好在这之前）有人点了重播：以重播那一次为准，
     // 别让这次普通播放把「重播这一段」的状态行和进度条盖回去
@@ -480,7 +493,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   function chainChorusClip(s, nextP) {
     if (!s || !s.songId) return;
     if (chorusQueue.songId === s.songId) {
-      if (chorusQueue.status === 'ok') return;                  // 取到了（或这一首压根切不了）：不来第二趟
+      if (chorusQueue.status === 'ok') return;                  // 取到了：不来第二趟
+      if (chorusQueue.status === 'skipped') return;             // 这一首压根没法预取（终态）：不来第二趟
       if (chorusQueue.status === 'queued') return;              // 已经在取：等它（快照每 400ms 一份，别排成一串）
       if (chorusQueue.status === 'failed' && Date.now() - chorusQueue.at < CHORUS_RETRY_MS) return;  // 退避中
     }
@@ -490,7 +504,13 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // 等下一段取完（顺序契约）⇒ 再取副歌片段
     Promise.resolve(nextP).catch(() => {}).then(() => prefetchChorusClip(s)).then((r) => {
       if (chorusQueue.songId !== s.songId) return;   // 已经换歌了：这一份的结果不作数
-      chorusQueue.status = (r === 'ok' || r === 'skipped') ? 'ok' : 'failed';
+      // **'skipped' 不是 'ok'**（ADR-0034）：记成 'ok' 等于说「这一首的副歌片段取到了」，
+      // 那一首就永远不再取（取不到也当成了取到）。
+      // 两种「没取到」要分开：
+      //   'skipped' = 这一首压根没法预取（切不了 / 没有副歌起点）⇒ 终态，不再来；
+      //   'failed'   = 这一趟没成（网络 / 播放器还没就绪）⇒ 走 10 秒退避再试
+      //                （问过的结果有缓存 ⇒ 重试不重新发问）。
+      chorusQueue.status = r;
       chorusQueue.at = Date.now();
     }).catch(() => {
       if (chorusQueue.songId !== s.songId) return;
@@ -691,11 +711,10 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       //  G2「一首歌 ≤2 个片段」也破了。）
       const win = (plan && plan.clip) ? chorusWindow(plan.chorusAt) : null;
       if (win) {
-        // 这一首的**副歌片段不在这里取**（ADR-0005）：它是这一首里最重的一个下载
-        // （46 秒音频 ≈ 745KB，服务端要切整整 46 秒），可它要到 60 秒之后才用得上。
-        // 在这里取，它会把「马上要用的当前片段」和「下一段」一起挤慢
-        //（服务端抢 ffmpeg、客户端抢带宽）—— 开播那一刻就迟了。
-        // 改到这一首自己的倒计时里取，排在当前片段、预取片段之后（prepareSongForStart）。
+        // 下一首的**副歌片段不在这里取**（ADR-0005）：它是下一首里最重的一个下载
+        // （46 秒音频 ≈ 745KB，服务端要切整整 46 秒），可它要到换歌之后 45 秒才用得上。
+        // 在这里取（副歌一进来就取），下一首那时还没定 —— 可能换歌 ⇒ 白下 745KB。
+        // 它改到**换下一首的倒计时一开始**取（ADR-0034）：那时下一首已经定了，跑不掉。
         nextAudioReadyFor = id;
         // 报的是**整首**长度（服务端给的 total），不是这一段多长
         if (plan.total > 0) await h.api(`/api/room/${s.id}/duration`, { duration: plan.total, song: id });
@@ -740,21 +759,27 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   }
 
   /* ================= 猜歌阶段：下一段的预取（ADR-0001 / ADR-0002） ================= */
-  // 预取**这一首的副歌片段**（ADR-0003）：副歌开播时现取要下 46 秒的音频（≈700KB），
+  // 预取**某一首的副歌片段**（ADR-0003）：副歌开播时现取要下 46 秒的音频（≈700KB），
   // 弱网下那一下就是「副歌开头一卡」。猜歌阶段有整一分钟，提前取好，副歌一开播就能出声。
   // 跟下一首的副歌预取（prefetchNextSong）同一套：同一首歌的 ?info=1 只问一次，
   // 窗口走 js/chorus-core.js 的 chorusWindow —— 跟副歌开播那边算出来的必须逐字相同。
-  async function prefetchChorusClip(s) {
+  // `songId` / `songSec` 是「取哪一首」：当前这一首用 s.songId / s.songDuration；
+  // 下一首用 s.nextSongId / s.nextSongDuration（ADR-0034）——
+  // 认整首时算字节上限要的是**那一首**的长度（拿别的歌的长度算，上限就错了）。
+  async function prefetchChorusClipOf(s, songId, songSec) {
     const pl = player();
     // 不看 `pl.clip`（那是播放器**当前**是不是片段模式）：这一首还没装上时它还指着上一首。
     // 这首歌能不能切片由 `plan.clip` 说（问不到就当不能，不预取）。
     if (!pl) return 'failed';                 // 播放器还没就绪 ⇒ 后面再试（退避）
-    if (!s || !s.songId) return 'skipped';
-    const plan = await askClipInfo(s, s.songId);
+    if (!songId) return 'skipped';
+    const plan = await askClipInfo(s, songId);
     if (!plan || plan.clip !== true) return 'skipped';   // 切不了就别预取（整首路径由正式加载那条路管）
     const win = chorusWindow(plan.chorusAt);
     if (!win) return 'skipped';
-    const url = pl.clipSrcFor(audioBaseOf(s, s.songId), win.t, win.d);
+    // 认整首时算字节上限要的是**那一首**的长度：快照里的 nextSongDuration 可能还是 0
+    // （下一首的段起点还没定）⇒ 用 ?info=1 问回来的精确歌长兜底（问不到就不知道 ⇒ 按最宽的上限算）。
+    const totalSec = (Number(songSec) > 0) ? Number(songSec) : (Number(plan.total) || 0);
+    const url = pl.clipSrcFor(audioBaseOf(s, songId), win.t, win.d);
     if (pl.hasClipBytes && pl.hasClipBytes(url)) return 'ok';   // 已经在手边了
     if (chorusFetches.has(url)) return chorusFetches.get(url);   // 已经在取：等同一趟，不并起来取两遍
     // 取下来（fetch 一次）：浏览器把它留在缓存里，副歌开播时同一个地址直接命中；
@@ -765,9 +790,9 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         // 走片段那条路同一个函数：它认得出「服务端把整首代理过来了」（降级服务器），
         // 认出来就记成「切不了」，并把整首的字节交出去（别下两遍）——
         // **不认的话**会把整首当成这一段的字节留在手里（喂错位置）。
-        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, s.songId, s.songDuration);
+        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, songId, totalSec);
         if (got.whole) {
-          if (pl.rememberWholeBytes) pl.rememberWholeBytes(audioBaseOf(s, s.songId), got.bytes, got.type);
+          if (pl.rememberWholeBytes) pl.rememberWholeBytes(audioBaseOf(s, songId), got.bytes, got.type);
           return 'failed';
         }
         if (pl.rememberClipBytes) pl.rememberClipBytes(url, got.bytes);
@@ -777,6 +802,31 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     chorusFetches.set(url, p);
     p.finally(() => chorusFetches.delete(url));
     return p;
+  }
+
+  // 当前这一首的副歌片段（chainChorusClip 用的那一趟）
+  function prefetchChorusClip(s) {
+    if (!s) return Promise.resolve('skipped');
+    return prefetchChorusClipOf(s, s.songId, s.songDuration);
+  }
+
+  /* ================= 下一首的副歌片段：换下一首的倒计时一开始就取（ADR-0034） ================= */
+  // 这一首的副歌阶段：服务端把下一首定好了（nextSongId）、这一首的人都点了「进入下一首」
+  // ⇒ 快照里 nextSongAt 非 0 ⇒ 下一首跑不掉了 ⇒ 这时候取下一首的副歌片段不会白下。
+  // （再早不行：副歌一进来时下一首还没定，可能换歌 ⇒ 白下 745KB —— ADR-0005 当初否决的就是那一条。）
+  // 排在下一首的两段之后（顺序契约：下一首的第一段 → 第二段 → 下一首的副歌片段）：
+  // 她是下一首里最不急的一份（换歌后 3 秒用第一段、20 秒后用第二段、约 45 秒后才用副歌片段）。
+  // 同一首只发一次（快照每 400ms 来一份）。取不到不退避重试：换歌那一刻那一趟会补（ADR-0034）。
+  let nextChorusTried = '';    // 「这一首 + 下一首」这一对，已经发过这一取
+  function prefetchNextChorusClip(s) {
+    if (!s || s.phase !== 'chorus' || !s.nextSongId || !s.nextSongAt) return;
+    const key = `${s.songId || ''}|${s.nextSongId}`;
+    if (nextChorusTried === key) return;      // 这一对已经发过了
+    nextChorusTried = key;
+    // 等下一首的两段取完再取她（顺序契约）
+    lastNextSegmentP.catch(() => {})
+      .then(() => prefetchChorusClipOf(s, s.nextSongId, s.nextSongDuration))
+      .catch(() => {});
   }
   // 下一段的窗口：服务端在**本段开始时**就把下一段的歌内起点定好了，随快照下发（字段 nextStartAt）：
   //   null = 没有下一段（已经是最后一段）；0 = 下一段存在但起点待定（歌长还不知道）。
@@ -1127,5 +1177,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     get preloadPendingId() { return preloadPendingId; },
     get audioReadyFor() { return audioReadyFor; },
     get nextAudioReadyFor() { return nextAudioReadyFor; },
+    // 这一首的副歌那一趟的状态（'queued' / 'ok' / 'skipped' / 'failed'）：
+    // 'ok' = 取到了；'skipped' = 这一首压根没法预取（终态）；'failed' = 这一趟没成（退避后会再来）。
+    get chorusQueueStatus() { return chorusQueue.status; },
   };
 }
