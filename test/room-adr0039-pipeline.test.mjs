@@ -176,6 +176,28 @@ describe('ADR-0039 · 三段起点一起定 + 「加载好」带 part', () => {
     assert.equal(s.loadedCount, 2, `两个都有第 1 段，实际：${s.loadedCount}`);
   });
 
+  // ADR-0040：四块都记，但**只有第 1 段触发落盘与广播**。
+  //   揭底那一轮每人 4 次落盘 + 4 次广播，而客户端根本不显示这份进度 ⇒ 白花钱。
+  test('只有第 1 段触发落盘与广播（其余三块静默记账）', async () => {
+    const { store, room, roomId, pidA, pidB, snap } = await soloRoomStarting();
+    const sid = room.songId;
+
+    // 挂一个假 SSE 连接，数推了几份快照
+    const pushes = [];
+    room.clients.set('watcher', { write: (t) => { if (String(t).startsWith('data:')) pushes.push(String(t)); } });
+
+    await call(store, 'POST', `/api/room/${roomId}/loaded`, { song: sid, part: 'seg2' }, pidA);
+    await call(store, 'POST', `/api/room/${roomId}/loaded`, { song: sid, part: 'chorus' }, pidB);
+    assert.equal(pushes.length, 0, `第 2 段 / 副歌的「加载好」不该触发广播，实际推了 ${pushes.length} 次`);
+    // 但**记账了**（房间里记着，等下一次广播自然带上）
+    assert.deepEqual(snap().parts[pidA], ['seg2'], `甲该记上第 2 段，实际：${JSON.stringify(snap().parts)}`);
+    assert.deepEqual(snap().parts[pidB], ['chorus'], `乙该记上副歌，实际：${JSON.stringify(snap().parts)}`);
+
+    // 第 1 段到了 ⇒ 落盘 + 广播
+    await call(store, 'POST', `/api/room/${roomId}/loaded`, { song: sid, part: 'seg1' }, pidA);
+    assert.equal(pushes.length, 1, `第 1 段的「加载好」该触发一次广播，实际推了 ${pushes.length} 次`);
+  });
+
   test('换歌之后：下一首的四块带过去（这一首的进度接得上）', async () => {
     const { store, room, roomId, pidA, pidB, snap } = await soloRoomGuessing();
 

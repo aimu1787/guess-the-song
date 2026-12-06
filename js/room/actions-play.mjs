@@ -249,7 +249,9 @@ async function state(ctx, room, msg) {
 // 报上来（那时候下一首已经定了，但这一首还在副歌里播）⇒ 报错了会污染这一首的 chorusAt。
 // ⇒ 带歌号且那一首不是「当前这一首」时，只按歌号存（缓存 + 落盘），不动 room.chorusAt。
 async function chorus(ctx, room, msg) {
-  const { pid, body } = msg;
+  const { pid, player, body } = msg;
+  // 不在房里的人不许改房间的副歌起点（别的 action 都先查这一条）
+  if (!player) return { status: 400, body: { error: '你不在这个房间里' }, changed: false };
   const at = Number(body?.at);
   if (!isFinite(at) || at < 0) return { status: 400, body: { error: '副歌起点不合法' }, changed: false };
   const sid = typeof body?.song === 'string' && body.song ? body.song : '';

@@ -32,12 +32,13 @@
 - **客户端有两条流水线**（`js/room-page/song.mjs`）：`pipes.cur`（当前这一首，进页面就跑）与 `pipes.next`（下一首，揭底就跑）。每条链记住自己走到第几步；每取完一块就报一次「加载好（part）」。
   - 「当前这一首」的第 1 段是**装进播放器**那一步（`roomAudio.preload()` 的 onReady）—— 那一步成功才报 seg1；装不上就从第 2 段接着往下走（后面的下载不能被它带走）。
   - 每一段的窗口（起点、时长）来自快照：`startAt` / `nextStartAt` / `thirdStartAt`（当前这一首）与 `nextSongStartAt` / `nextSongNextStartAt` / `nextSongThirdStartAt`（下一首）。**没有这一段（null）就跳过**，**还没定（0）就等下一份快照**。
-- **`/loaded` 的载荷多了 `part`**（`seg1` / `seg2` / `seg3` / `chorus`）：缺省当作 `seg1`（老客户端不受影响）。
+- **`/loaded` 的载荷多了 `part`**（`seg1` / `seg2` / `seg3` / `chorus`）：缺省当作 `seg1`（老客户端不受影响）。**客户端的去重键是 `块:歌号`，不带「用途」这一维**（ADR-0040）—— 「这一首还是下一首」由服务端按房间当下的状态自己分 ⇒ 换歌那一刻客户端重跑「当前这一首」那条链时，同一块不会再报第二遍。
 - **服务端四块都记，门只认第 1 段**（`js/room/state.mjs` 的 `loadedParts` / `nextLoadedParts` + `hasPart` / `markPart` / `partsView`；`js/room/actions-ready.mjs` 的 `loaded()`）：
   - 房间存的是**每个人哪些块到手了**（不是「谁加载好了」）⇒ 快照里多两个字段：`parts`（当前这一首）与 `nextParts`（下一首），形如 `{ pid: ['seg1', 'seg2'] }`，按流水线顺序排。
   - **只有 `seg1` 喂门**：开赛门与换歌门等的都是「第 1 段在手里」（换歌那一刻要播的就是它）。第 2 段 20 秒后、第 3 段 40 秒后、副歌片段 45 秒后才用得上 ⇒ 等它们全齐 = 白等。
   - 换歌时**整份进度带过去**（`js/room/game.mjs` 的 `advanceToNextSong()` 的 carry）：下一首的「谁走到哪一步」就是换过去以后这一首的进度 ⇒ 中途进来的那一首不用从头再报一遍。
   - 旧的 `room.loaded` / `room.nextLoaded`（Set<pid>）被这套替掉 —— 一个来源，不做两套并行状态。
+  - **只有第 1 段触发落盘与广播**（ADR-0040）：其余三块**静默记账**（房间里记着，等下一次广播自然带上）—— 揭底那一轮每人 4 次落盘 + 4 次广播，而客户端根本不显示这份进度 ⇒ 白花钱。
 - **服务端三段起点一起定、一起下发**（`js/room/songs.mjs` 的 `planNextSongSegments()` 与 `js/room/actions-lobby.mjs` 的 duration 分支、`js/room/flow.mjs` 的 `prepareSoloSegments()`、快照加 `thirdStartAt` / `nextSongThirdStartAt`）：三段起点都定过就不改（客户端可能已经按它把字节取回来了）；歌长后到要重排时，三个一起重抽。
 - **换段时起点是「位移」而不是「重抽」**（`js/room/flow.mjs` 的 `nextSoloSegment()`）：第 1 段 → 第 2 段 → 第 3 段依次用掉服务端定好的三个起点 ⇒ 客户端提前取回来的三段字节都对得上。
 - **ADR-0034 作废**（「下一首的副歌片段在「进入下一首」之后取」）：副歌片段现在在揭底时的流水线里取。

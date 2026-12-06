@@ -829,33 +829,41 @@ describe('ADR-0006 · 迟到的旧快照 / 起点没定不取字节', () => {
   });
 });
 
-describe('ADR-0036 · 下一首的排期在换歌倒计时里报', () => {
-  test('下一首的副歌起点与歌长：同一首只报一次（快照每 400ms 来一份也不重发）', async () => {
+// ADR-0036（歌长揭底后就报）+ ADR-0040（副歌起点不报）：
+// 下一首的「排期」里**只剩歌长** —— 服务端靠它定下一首的段起点。
+describe('ADR-0036 + ADR-0040 · 下一首的排期：歌长揭底后报，副歌起点不报', () => {
+  test('下一首的歌长：同一首只报一次（快照每 400ms 来一份也不重发）', async () => {
     const { log } = await runChorus({ snapshots: 3 });
 
-    const chorus = log.api.filter((c) => c.path.endsWith('/chorus'));
     const dur = log.api.filter((c) => c.path.endsWith('/duration'));
-    assert.equal(chorus.length, 1, `下一首的副歌起点只该报一次，实际报 ${chorus.length} 次：${JSON.stringify(log.api)}`);
     assert.equal(dur.length, 1, `下一首的歌长只该报一次，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
     // 报的是**下一首**：带歌号（服务端按歌号存，不污染当前这一首）
-    assert.equal(chorus[0].body.song, 's2');
     assert.equal(dur[0].body.song, 's2');
   });
 
-  test('两份快照挤在一起到（上一趟还没报完）：也只报一次', async () => {
+  test('两份快照挤在一起到（上一趟还没报完）：歌长也只报一次', async () => {
     // 不等上一趟报完就来第二份快照 ⇒ 没有「报成功才记去重」这道拦 ⇒
     // 得靠「在飞守卫」挡住（快照 400ms 一份，而报是要等一个网络往返的）
     const { log } = await runChorus({ snapshots: 2, burst: true });
 
-    const chorus = log.api.filter((c) => c.path.endsWith('/chorus'));
     const dur = log.api.filter((c) => c.path.endsWith('/duration'));
-    assert.equal(chorus.length, 1, `下一首的副歌起点只该报一次，实际报 ${chorus.length} 次：${JSON.stringify(log.api)}`);
     assert.equal(dur.length, 1, `下一首的歌长只该报一次，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
   });
 
-  test('服务端已经知道这一首的副歌起点（快照里带着）⇒ 不再报一次', async () => {
-    // 换歌那一刻服务端从缓存里读出这一首的副歌起点 ⇒ 快照里就带着它
-    // ⇒ 这一声已经在倒计时里报过了（带歌号的那一声）⇒ 换歌之后不该再有它
+  test('切片模式：下一首的副歌起点不报（服务端自己算得出 —— ADR-0040）', async () => {
+    // ?info=1 回的 chorusAt 就是服务端自己分析出来的（server/clip.mjs，缓存在 clip 目录里）
+    // ⇒ 客户端再报一遍，是把同一个数在房间里传一趟（实测还晚了 8 秒）。
+    const { log } = await runChorus({ snapshots: 3 });
+
+    assert.equal(
+      log.api.filter((c) => c.path.endsWith('/chorus')).length,
+      0,
+      `切片模式下不该报副歌起点，实际：${JSON.stringify(log.api)}`,
+    );
+  });
+
+  test('切片模式：这一首的副歌起点也不报（服务端已经知道）', async () => {
+    // 服务端把每一首的副歌起点算好存在 clip 缓存里 ⇒ 换歌那一刻直接取用（js/room/songs.mjs）
     const log = await runStarting({ chorusAt: 100 });
 
     assert.equal(
@@ -863,14 +871,6 @@ describe('ADR-0036 · 下一首的排期在换歌倒计时里报', () => {
       0,
       `服务端已知就不该再报，实际报：${JSON.stringify(log.api)}`,
     );
-  });
-
-  test('服务端还不知道（快照里没有）⇒ 报一次（兜底）', async () => {
-    const log = await runStarting();
-
-    const chorus = log.api.filter((c) => c.path.endsWith('/chorus'));
-    assert.equal(chorus.length, 1, `该报一次兜底，实际报 ${chorus.length} 次：${JSON.stringify(log.api)}`);
-    assert.equal(chorus[0].body.at, 100);
   });
 
   test('下一首的「加载好」：流水线报四块（带 part），换歌倒计时里不再多报', async () => {
@@ -887,12 +887,18 @@ describe('ADR-0036 · 下一首的排期在换歌倒计时里报', () => {
     // 换歌倒计时里**不再**多报一声「准备好了」（ADR-0039：倒计时里那一声被砍掉了）——
     // 服务端数完倒计时看的就是流水线那一声（下一首的第 1 段在手了）。
 
-    // 换过去之后：客户端不会再问一次「这一首加载好了」（服务端把那批报告带过去了）
-    await rt.reportLoaded('s2', 'cur');
+    // 换过去之后：客户端会把「当前这一首」那条链重跑一遍（ADR-0039）
+    // ⇒ 同一首歌的同一块**只报一次**：去重键是「块:歌号」，不带「用途」这一维
+    //   （ADR-0040：服务端按房间当下的状态自己分「这一首/下一首」，
+    //     客户端再说一遍「这是下一首的」反而会让服务端认错角色）
+    await rt.reportLoaded('s2', 'seg1');
+    await rt.reportLoaded('s2', 'seg2');
+    await rt.reportLoaded('s2', 'seg3');
+    await rt.reportLoaded('s2', 'chorus');
     assert.equal(
       log.api.filter((c) => c.path.endsWith('/loaded')).length,
       loaded.length,
-      `不该再报一声，实际：${JSON.stringify(log.api)}`,
+      `同一首歌同一块不该再报，实际：${JSON.stringify(log.api)}`,
     );
   });
 });

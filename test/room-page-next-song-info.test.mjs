@@ -144,7 +144,9 @@ async function runRevealThenCountdown({
   return { log, rt };
 }
 
-describe('ADR-0036 · 换下一首的倒计时里报下一首的排期', () => {
+// ADR-0036（歌长揭底后就报）+ ADR-0040（副歌起点不报）：
+// 下一首的「排期」里**只剩歌长** —— 服务端靠它定下一首的段起点。
+describe('ADR-0036 + ADR-0040 · 下一首的排期：歌长揭底后报，副歌起点不报', () => {
   test('下一首的歌长报给服务端（带歌号）—— 服务端靠它定下一首的段起点', async () => {
     const { log } = await runChorus();
 
@@ -154,12 +156,15 @@ describe('ADR-0036 · 换下一首的倒计时里报下一首的排期', () => {
     );
   });
 
-  test('下一首的副歌起点报给服务端（带歌号）—— 不带歌号会污染当前这一首', async () => {
+  test('切片模式：下一首的副歌起点不报（服务端自己算得出 —— ADR-0040）', async () => {
+    // ?info=1 回的 chorusAt 就是服务端自己分析出来的（server/clip.mjs，缓存在 clip 目录里）
+    // ⇒ 客户端再报一遍，是把同一个数在房间里传一趟（实测还晚了 8 秒）。
     const { log } = await runChorus();
 
-    assert.ok(
-      log.api.some((c) => c.path.endsWith('/chorus') && c.body && c.body.song === 's2' && c.body.at === 100),
-      `下一首的副歌起点该带歌号报给服务端，实际：${JSON.stringify(log.api)}`,
+    assert.equal(
+      log.api.filter((c) => c.path.endsWith('/chorus')).length,
+      0,
+      `切片模式下不该报副歌起点，实际：${JSON.stringify(log.api)}`,
     );
   });
 
@@ -174,10 +179,10 @@ describe('ADR-0036 · 换下一首的倒计时里报下一首的排期', () => {
       log.api.some((c) => c.path.endsWith('/duration') && c.body && c.body.song === 's2' && c.body.duration === 200),
       `下一首的歌长该在揭底后就报，实际：${JSON.stringify(log.api)}`,
     );
-    // 副歌起点还压在倒计时里（下一首的副歌片段是它最重的一个下载 ⇒ 别太早取）
+    // 副歌起点**不由客户端报**（ADR-0040）：服务端自己分析得出（?info=1 回的 chorusAt）
     assert.ok(
-      !log.api.some((c) => c.path.endsWith('/chorus') && c.body && c.body.song === 's2'),
-      `还没点「进入下一首」就不该报副歌起点，实际：${JSON.stringify(log.api)}`,
+      !log.api.some((c) => c.path.endsWith('/chorus')),
+      `客户端不该报副歌起点，实际：${JSON.stringify(log.api)}`,
     );
   });
 
@@ -185,9 +190,9 @@ describe('ADR-0036 · 换下一首的倒计时里报下一首的排期', () => {
     const { log } = await runChorus({ snapshots: 3 });
 
     const dur = log.api.filter((c) => c.path.endsWith('/duration') && c.body && c.body.song === 's2');
-    const chorus = log.api.filter((c) => c.path.endsWith('/chorus') && c.body && c.body.song === 's2');
+    const chorus = log.api.filter((c) => c.path.endsWith('/chorus'));
     assert.equal(dur.length, 1, `歌长只该报一次，实际报了 ${dur.length} 次`);
-    assert.equal(chorus.length, 1, `副歌起点只该报一次，实际报了 ${chorus.length} 次`);
+    assert.equal(chorus.length, 0, `客户端不报副歌起点，实际报了 ${chorus.length} 次`);
   });
 
   test('问不到信息（?info=1 失败）就不报（别拿猜的值去污染服务端）', async () => {
@@ -268,11 +273,12 @@ describe('ADR-0036 · 换下一首的倒计时里报下一首的排期', () => {
       log.api.some((c) => c.path.endsWith('/loaded') && c.body && c.body.song === 's2'),
       `下一首的段字节到手了就该报「加载好」，实际：${JSON.stringify(log.api)}`,
     );
-    // 而且它得排在取字节**之后**（顺序就是用户要的那个：先报、再取、最后「加载好」）
-    const loadedAt = log.api.findIndex((c) => c.path.endsWith('/loaded') && c.body && c.body.song === 's2');
-    const firstAudio = log.fetches.findIndex((u) => u.includes('song=s2') && u.includes('t=155'));
+    // 而且它得排在取字节**之后**（顺序就是用户要的那个：先问、再报歌长、再取字节、最后「加载好」）
+    // ⇒ 用 timeline 比（它把 GET 与 POST 按发出去的先后混在一条线上）
+    const loadedAt = log.timeline.findIndex((e) => e.kind === 'post' && e.path.endsWith('/loaded') && e.body && e.body.song === 's2');
+    const firstAudio = log.timeline.findIndex((e) => e.kind === 'get' && e.url.includes('song=s2') && e.url.includes('t=155'));
     assert.ok(loadedAt >= 0 && firstAudio >= 0 && loadedAt > firstAudio,
-      `「加载好」该在段字节取回之后报（先报、再取、最后加载好），实际：${JSON.stringify({ loadedAt, firstAudio, api: log.api, fetches: log.fetches })}`);
+      `「加载好」该在段字节取回之后报（先报、再取、最后加载好），实际：${JSON.stringify({ loadedAt, firstAudio, timeline: log.timeline })}`);
   });
 });
 
@@ -341,21 +347,20 @@ describe('ADR-0036 · 下一首的请求顺序（用户要的那条线）', () =
     assert.ok(duration < seg1, `歌长要先报（服务端据此定起点），再取第一段，实际：${tl}`);
   });
 
-  // 换歌倒计时里：只报副歌起点，**不再**多报一声「准备好了」（ADR-0039）
-  test('换歌倒计时里：只报副歌起点，不再多报一声「准备好了」', async () => {
+  // 换歌倒计时里：**什么也不报**
+  //   「准备好了」只有流水线那四声（ADR-0039），副歌起点不由客户端报（ADR-0040）
+  //   ⇒ 倒计时里没有任何 POST（服务端数完倒计时看的就是流水线里 seg1 那一声）
+  test('换歌倒计时里：什么也不报（副歌起点不报，也没有多出来的「准备好了」）', async () => {
     const { log } = await runRevealThenCountdown();
 
     const posts = log.timeline.filter((e) => e.kind === 'post');
-    const chorusAt = posts.findIndex((e) => e.path.endsWith('/chorus'));
-    assert.ok(chorusAt >= 0, `副歌起点该报（倒计时里），实际：${JSON.stringify(posts)}`);
-    // 「准备好了」只有流水线那四声（第 1 段 / 第 2 段 / 第 3 段 / 副歌）
-    const seg1Loaded = posts
-      .map((e, i) => (e.path.endsWith('/loaded') && e.body && e.body.part === 'seg1' ? i : -1))
-      .filter((i) => i >= 0);
-    assert.equal(seg1Loaded.length, 1, `第 1 段只该有流水线那一声（倒计时里不再多报），实际：${JSON.stringify(posts)}`);
-    // 倒计时里那一段里没有新的「准备好了」（副歌起点之后不再有 /loaded）
-    const afterChorus = posts.slice(chorusAt + 1).filter((e) => e.path.endsWith('/loaded'));
-    assert.deepEqual(afterChorus, [], `副歌起点之后不该再报「加载好」，实际：${JSON.stringify(afterChorus)}`);
+    // 流水线那四声：一块一声，带 part
+    const parts = posts.filter((e) => e.path.endsWith('/loaded')).map((e) => e.body && e.body.part);
+    assert.deepEqual(parts, ['seg1', 'seg2', 'seg3', 'chorus'], `流水线该报四声，实际：${JSON.stringify(posts)}`);
+    // 副歌起点不由客户端报
+    assert.deepEqual(posts.filter((e) => e.path.endsWith('/chorus')), [], `客户端不该报副歌起点，实际：${JSON.stringify(posts)}`);
+    // 「准备好了」不多报：seg1 只有流水线那一声
+    assert.equal(parts.filter((p) => p === 'seg1').length, 1, `第 1 段只该有流水线那一声，实际：${JSON.stringify(posts)}`);
   });
 
   // ADR-0039：揭底之后，下一首的四块资源按同一条顺序取，每取完一块报一声「加载好」
@@ -404,10 +409,10 @@ describe('ADR-0036 · 下一首的请求顺序（用户要的那条线）', () =
       !log.api.some((c) => c.path.endsWith('/loaded')),
       `字节还没到手就不该说「准备好了」，实际：${JSON.stringify(log.api)}`,
     );
-    // 副歌起点照报（它不依赖字节 ⇒ 不能被「准备好了」拖住）
+    // 歌长照报（它不依赖字节 ⇒ 不能被「准备好了」拖住）
     assert.ok(
-      log.api.some((c) => c.path.endsWith('/chorus') && c.body && c.body.song === 's2'),
-      `副歌起点照报，实际：${JSON.stringify(log.api)}`,
+      log.api.some((c) => c.path.endsWith('/duration') && c.body && c.body.song === 's2'),
+      `歌长照报，实际：${JSON.stringify(log.api)}`,
     );
   });
 });

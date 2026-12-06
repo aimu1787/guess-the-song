@@ -79,7 +79,6 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   let lastNextLoadTry = 0;     // 上一次试着取下一首的时刻（失败以后隔两秒再试）
   let reportedDuration = 0;    // 报出去的歌长
   let reportedDurationFor = ''; // 报的是哪一首（同一首不重复报）
-  let reportedChorusFor = '';  // 已经报过副歌起点的歌（同一首不重复报）
   // 上一次挂上去的封面地址：变了 = 封面**刚挂上**（刚换歌）
   let lastCoverUrl = '';
   // 封面刚挂上时，「下一首的准备」晚一个宏任务再发（见 prepNextSong 的注释）
@@ -272,29 +271,20 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // **这份 plan 是哪一首歌的**：songId（不传 = 当前这一首）。
   // 预取下一首时问回来的那份 plan 是**下一首**的 ⇒ 拿它报「当前这一首」会把下一首的歌长
   // 与副歌起点写进当前这一首（服务端按歌号核对 ⇒ 写错歌号就是污染，ADR-0036）。
-  // 下一首的那份由 reportNextSongDuration / reportNextSongChorus 报（带歌号，服务端按歌号存）。
+  // 下一首的那份由 reportNextSongDuration 报（带歌号，服务端按歌号存）。
   async function writeClipInfo(plan, s, songId) {
     if (!plan || !s) return;
     const sid = songId || s.songId;
     if (sid !== s.songId) return;      // 不是当前这一首 ⇒ 不往「当前这一首」身上写
     if (plan.total > 0) await reportDur(plan.total, s);
-    // 副歌起点只报「现在这一首」（/chorus 记的就是当前这一首的副歌）
-    // 同一首只报一次：倒计时里的准备、正式加载、猜歌阶段的后台取字节都会走到这儿
-    //（不按歌去重 ⇒ 实测同一首报了 3 次，Network 面板里看着像出了三回事）。
-    if (plan.chorusAt != null && s.songId && reportedChorusFor !== s.songId) {
-      // **服务端已经知道这一首的副歌起点时不报**（ADR-0036）：
-      // 换歌倒计时里客户端已经报过一次（带歌号的那一声）⇒ 服务端按歌号存进了副歌缓存
-      // ⇒ 换到这一首时 `pickSong` 从缓存里读出来（`room.chorusAt`）⇒ 快照里就带着它。
-      // 这时候再报一遍就是重复（用户要的就是把这一声挪进倒计时里 ⇒ 换歌之后就不该再有它）。
-      const known = s.chorusAt != null && Number(s.chorusAt) >= 0;
-      if (known) { reportedChorusFor = s.songId; return; }
-      reportedChorusFor = s.songId;
-      const roomId = h.getRoomId ? h.getRoomId() : '';
-      if (roomId) { try { await h.api(`/api/room/${roomId}/chorus`, { at: plan.chorusAt }); } catch { /* 报不上就算了 */ } }
-    }
+    // **副歌起点不报**（ADR-0040）：切片模式下服务端自己就分析出来了（?info=1 回的
+    // chorusAt 就是它算的，缓存在 clip 目录里）⇒ 客户端再报一遍，是把同一个数在房间里
+    // 传一趟（实测还比取副歌片段晚了 8 秒）。
+    // 整首模式（服务端没装 ffmpeg）由 js/room-page/chorus.mjs 那条路报：那时服务端算不出来，
+    // 客户端本地算出来再报给全房间。
   }
 
-  /* ================= 下一首的「排期」：歌长揭底后报、副歌起点倒计时里报（ADR-0036） ================= */
+  /* ================= 下一首的「排期」：歌长揭底后报、副歌起点不报（ADR-0036 / ADR-0040） ================= */
   // 下一首有三件事要跟服务端说，各有各的时机（先后顺序不是碰巧，是定下来的）：
   //
   // ① **整首长度**（POST /duration，带歌号）—— **揭底之后立刻报**。
@@ -304,26 +294,21 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   //    **早报不会白报**：下一首是**这一首开始时就定好的**（`js/room/songs.mjs` 的
   //    prepareNextSong 只定一次，换歌那一刻不重抽）⇒ 现在报的就是马上要播的那一首。
   //
-  // ② **副歌起点**（POST /chorus，带歌号）—— **换下一首的倒计时里报**。
-  //    下一首的副歌片段是它里面最重的一个下载（46 秒 ≈ 745KB），要到换歌之后 45 秒
-  //    才用得上 ⇒ 太早取可能白下（ADR-0005 否决的就是那一条）。倒计时里报，副歌片段
-  //    也能在同一段时间里取（ADR-0034）⇒ 两件事凑在一起。
-  //
-  // ③ **「下一首准备好了」**（POST /loaded，带歌号）—— 段字节到手时先报一次（揭底阶段），
-  //    换歌前的倒计时里再确认一次。
-  //    服务端在倒计时数完时要看「在线的人都报好了没有」（`onlineNextLoadedAll`）——
-  //    有人没报上，它就停在副歌等（`awaitingLoad`，页面上显示「正在加载中」）⇒ 换歌那一刻还得等。
+  // ② **「下一首的这一块好了」**（POST /loaded，带歌号）—— 资源流水线每取完一块报一声
+  //    （ADR-0039：第 1 段 → 第 2 段 → 第 3 段 → 副歌，揭底就开始跑，不等倒计时）。
+  //    服务端在倒计时数完时看的是「在线的人都报好了第 1 段没有」（`onlineNextLoadedAll`）：
+  //    **门只认第 1 段**（换歌那一刻要播的就是它）⇒ 其余几块 20 秒后才用得上，不喂门。
+  //    副歌起点**不再由客户端报**（ADR-0040）：切片模式下服务端自己算得出（?info=1 就带着它），
+  //    客户端再报是把同一个数传一趟；整首模式才由客户端本地算出来报（chorus.mjs）。
   //
   // 顺序「报告 → 音频」是**依赖关系**保证的，不靠约定：客户端要取下一首的第一段，
   // 就必须先在快照里看到服务端给出的起点，而服务端只有收到 /duration 才会给那个起点。
-  let reportedNextChorusFor = '';   // 下一首的歌号：副歌起点报过了
   let reportedNextDurFor = '';      // 下一首的歌号：整首长度报过了
   let nextDurPromise = null;       // 正在报歌长的那一趟（防重复：快照每 400ms 来一份，
                                     // 而这个函数是 async ⇒ await 期间下一份快照又进来了 ⇒
                                     // 实测同一首的 /chorus 报了 2 次、/duration 报了 3 次）。
                                     // **谁都能等它**：下一首的流水线要等它报完才开跑（顺序契约）。
   let nextDurFor = '';             // 正在报的是哪一首
-  let nextChorusInFlight = '';     // 正在报副歌起点的那一首（同上）
 
   // ① 下一首的整首长度：揭底之后就报（服务端据此定下一首的段起点 ⇒ 客户端才有窗口去取段）
   //    **返回这一趟的 Promise**：调用方要能等「报完了」——
@@ -353,33 +338,6 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       }
     })();
     return nextDurPromise;
-  }
-
-  // ② 下一首的副歌起点：换下一首的倒计时里报（带歌号 ⇒ 服务端按歌号存，不污染当前这一首）
-  async function reportNextSongChorus(s) {
-    if (!s || s.phase !== 'chorus' || !s.nextSongId || !s.nextSongAt) return;
-    const sid = s.nextSongId;
-    if (reportedNextChorusFor === sid) return;
-    // 副歌起点（/chorus）在流水线后面：流水线里「加载好了」那几声是**同步发出**的
-    // （reportLoaded 里 h.api 在第一个 await 之前就发了）⇒ 这一声要等一次问回来的信息，
-    // 天然排在后面。
-    // （顺序不是门：换歌的门只等「第 1 段在手」（ADR-0039）⇒ 副歌起点报得晚一点也不挡换歌。）
-    if (nextChorusInFlight === sid) return;
-    nextChorusInFlight = sid;
-    try {
-      const roomId = h.getRoomId ? h.getRoomId() : '';
-      if (!roomId) return;
-      const plan = await askClipInfo(s, sid);
-      if (!plan || plan.failed) return;
-      // 副歌起点（片段模式下服务端 ?info=1 给的 chorusAt 就是权威值；整首模式客户端自己算，
-      // 那是副歌那条路的活 ⇒ 这里不报）
-      if (plan.clip !== true || plan.chorusAt == null) return;
-      await h.api(`/api/room/${roomId}/chorus`, { at: Math.round(Number(plan.chorusAt)), song: sid });
-      reportedNextChorusFor = sid;
-    } catch { /* 报不上就算了：下一份快照会再试 */ }
-    finally {
-      if (nextChorusInFlight === sid) nextChorusInFlight = '';
-    }
   }
 
   /* ================= 资源流水线（ADR-0039） ================= */
@@ -473,7 +431,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       st.busy = false;
       if (r === 'ok') {
         // 这一块的字节真在手里了 ⇒ 报一声「加载好了」（带 part）
-        reportLoaded(songId, kind, part);
+        reportLoaded(songId, part);
         st.step += 1;
         st.tries = 0;
         st.at = 0;
@@ -610,11 +568,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // ⇒ 客户端才有窗口去取下一首的第一段（上面那句）⇒ 换歌那一刻直接出声。
     // **等它报完再开下一首的流水线**（顺序契约，ADR-0039）：
     // 用户要的那条线是「?info=1 → /duration → 第 1 段 → 已加载 → 第 2 段 → …」。
-    // 下一首的**副歌起点**：换下一首的倒计时里报（带歌号 ⇒ 服务端按歌号存，不污染当前这一首）。
-    // 顺序上它在流水线的「加载好了」那几声之后（那几声是同步发出的，这一声要等一次问回来的信息）。
-    // 换歌的门只等「第 1 段在手」（ADR-0039）⇒ 这一声早一点晚一点都不挡换歌。
+    // 下一首的**副歌起点不报**（ADR-0040）：切片模式下服务端自己算得出（?info=1 就带着它）。
     const durP = reportNextSongDuration(s);
-    reportNextSongChorus(s);
     // 下一首的资源流水线（ADR-0039）：**揭底（副歌阶段）一进来就跑** ——
     // 第 1 段 → 第 2 段 → 第 3 段 → 副歌，每取完一块报一声「加载好」。
     // **不等倒计时**：那 3 秒里它照样在后台取（ADR-0039）。
@@ -900,23 +855,22 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   }
 
   /* ================= 报给服务端 ================= */
-  // 告诉服务端「这一段加载好了」—— 一段一段地报（ADR-0039）。
-  // body 带歌号（哪一首）与 part（哪一段：seg1 / seg2 / seg3 / chorus）：
-  //   · 服务端据此区分「这一首」和「下一首」（下一首是副歌里预取的那一首）；
-  //   · 服务端的换歌门**只认第 1 段**（换歌那一刻要播的就是它）⇒ 其余几段报上去收下但不记账。
-  async function reportLoaded(songId, kind = 'cur', part = 'seg1') {
+  // 告诉服务端「这一块加载好了」—— 一块一块地报（ADR-0039）。
+  // body 带歌号（哪一首）与 part（哪一块：seg1 / seg2 / seg3 / chorus）。
+  // **不带「用途」**（ADR-0040）：「这一首」还是「下一首」由**服务端**按房间当下的状态判
+  //（带歌号、且歌号就是下一首 ⇒ 记「下一首」，否则记「这一首」）。
+  // 客户端自己声明用途反而惹事：同一首歌的同一块在换歌那一刻会被报两遍
+  //（揭底时当「下一首」报一遍，换歌后当「这一首」又报一遍 —— 字节早就在手边 ⇒ 三声纯噪音）。
+  // 服务端的换歌门**只认第 1 段**（换歌那一刻要播的就是它）⇒ 其余几块照样报、照样记，
+  // 但它们不喂门。
+  async function reportLoaded(songId, part = 'seg1') {
     const roomId = h.getRoomId ? h.getRoomId() : '';
     if (!roomId) return;
     const p = part || 'seg1';
-    // **这一首已经报过「下一首加载好」就不用再报「这一首加载好」**（ADR-0036）：
-    // 「下一首加载好」现在的意思是「下一首第一段的字节已经在手里」⇒ 换过去就是「这一首加载好了」
-    // ⇒ 服务端把那批报告带过去（`js/room/game.mjs` 的 carry）⇒ 这一首不用再问一次。
-    // 而那一声「这一首加载好」落在换歌之后（换歌那一刻才装播放器）⇒ 正是要挪进倒计时里的那一声。
-    if (kind === 'cur' && p === 'seg1' && songId && reportedLoadedFor.has(`next:seg1:${songId}`)) return;
-    // 「下一首已经预取好」和「这一首已经加载好」是两件事，同一个歌号会同时出现在两边
-    //（副歌里预取的就是马上要换成的那一首）：键里必须带上用途**和第几段**，
-    // 否则第二次报告会被这里吞掉，服务端一直在等，这一轮就迟迟开不了。
-    const k = `${kind}:${p}:${songId || 'now'}`;
+    // 同一首歌的同一块**只报一次**（ADR-0040）：键 = 块 + 歌号。
+    // 换歌那一刻客户端会把「当前这一首」的链重跑一遍，但字节早就在手边 ⇒ 以前会连着报三声
+    // （seg2 / seg3 / 副歌）。服务端对重复是幂等的（不重记、不落盘、不广播）⇒ 纯噪音。
+    const k = `${p}:${songId || 'now'}`;
     if (reportedLoadedFor.has(k)) return;
     reportedLoadedFor.add(k);
     if (reportedLoadedFor.size > 16) reportedLoadedFor.delete([...reportedLoadedFor][0]);
@@ -931,7 +885,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   async function prefetchNextSong(s) {
     if (!s || !s.nextSongId) return;
     const id = s.nextSongId;
-    if (reportedLoadedFor.has(`next:seg1:${id}`)) return;   // 这一首已经报过了
+    if (reportedLoadedFor.has(`seg1:${id}`)) return;   // 这一首已经报过了
     if (prefetchedSongId === id) return;     // 正在取，别并起来取两遍
     if (nextPrepTried === id && Date.now() - nextPrepAt < 2000) return;   // 刚跑过这一趟，退避一下
     nextPrepTried = id;
@@ -1007,8 +961,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     //    报了服务端就会以为下一首准备好了、到点就换歌 ⇒ 换歌那一刻有人手里还没有那一段
     //    ⇒ 那个人一个人迟到（破「所有人同一刻听同一段」）。
     //    片段模式的那一声由资源流水线报（第一段字节到手那一刻）。
-    if (bytesInHand) await reportLoaded(id, 'next', 'seg1');
-    if (!reportedLoadedFor.has(`next:${id}`)) lastNextLoadTry = Date.now();
+    if (bytesInHand) await reportLoaded(id, 'seg1');
+    if (!reportedLoadedFor.has(`seg1:${id}`)) lastNextLoadTry = Date.now();
   }
 
   // 兜底：倒计时里那一次没取成（网络抖、或者那一刻页面还没拿到 nextSongId），
@@ -1340,7 +1294,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     onDuration: (known, s) => { els.durBadge.textContent = fmtTime(known); reportDur(known, s); },
     onReady: async (s) => {
       audioReadyFor = s.songId;
-      reportLoaded(s.songId, 'cur', 'seg1');
+      reportLoaded(s.songId, 'seg1');
       const pl = player();
       const c = chorus();
       // 片段模式：副歌起点由服务端算（?info=1 的 chorusAt → 既有 /chorus 通道），

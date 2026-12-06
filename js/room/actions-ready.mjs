@@ -38,8 +38,10 @@ async function loaded(ctx, room, msg) {
   const isCur = !sid || !room.songId || sid === room.songId;
   if (isNext) {
     // 下一首：四块都记（门只看 seg1 —— 换歌那一刻要播的是它的第 1 段）。
-    changed = markPart(room, 'next', player.id, part);
-    return { status: 200, body: { ok: true }, changed };
+    // **只有第 1 段触发落盘与广播**（ADR-0040）：其余三块记在房间里，等下一次广播自然带上
+    //（客户端根本不显示这份进度 ⇒ 揭底那一轮每人 4 次落盘 + 4 次广播全是白花钱）。
+    const isNew = markPart(room, 'next', player.id, part);
+    return { status: 200, body: { ok: true }, changed: isNew && part === 'seg1' };
   }
   if (!isCur) {
     // 歌号对不上（换歌那一拍的旧歌号，BL-20）：照旧收下但不记账。
@@ -50,7 +52,8 @@ async function loaded(ctx, room, msg) {
     // 中途加入的人不在其中 —— 他不欠这一轮的账：他到了也不许把整轮倒计时推回起点。
     const waiters = roundWaiters(room);
     const wasAll = waiters.length > 0 && waiters.every((p) => hasPart(room, 'cur', p.id, 'seg1'));
-    if (markPart(room, 'cur', player.id, part)) changed = true;
+    // **只有第 1 段触发落盘与广播**（ADR-0040）：其余块静默记账（房间里记着，等下次广播带上）
+    if (markPart(room, 'cur', player.id, part) && part === 'seg1') changed = true;
     // 慢网兜底：等超时已经把这一轮开起来了，音频才刚到位 —— 把起算点挪到现在，
     // 不然这一段时间本轮倒计时已经在空跑了。
     // 判据不是「开了多久」（以前写死 30 秒，音频要一分多钟才下来时就不补了，
