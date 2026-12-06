@@ -63,6 +63,12 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     points += 1;
   };
 
+  // 把焦点放进聊天输入框：展开之后能直接打字、回车就发出去。
+  // 只在「主动展开」的时候做 —— 收起时不碰焦点（正在打的字不该被拽走）。
+  const focusChatInput = () => {
+    if (els.chatInGame && typeof els.chatInGame.focus === 'function') els.chatInGame.focus();
+  };
+
   /* ================= 建房页 ================= */
   // 拍卖页先选队再建房：选红 / 选蓝（单排页没有这两颗）
   if (v.onPickSide) {
@@ -313,7 +319,13 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
   on(els.btnScoreOpen, 'click', () => h.showScoreBoard(true));
   on(els.btnScoreToggle, 'click', () => h.showScoreBoard(false));
 
-  on(els.btnFloatToggle, 'click', () => h.showFloatPanel(els.floatPanel.hidden));
+  // 「收起」那颗钮：面板开着时点它就收起来；万一收着时点（面板被别的路子收走了），
+  // 那就是重新展开 —— 展开就顺手把焦点放进输入框。
+  on(els.btnFloatToggle, 'click', () => {
+    const open = !!els.floatPanel.hidden;   // 现在收着就打开
+    h.showFloatPanel(open);
+    if (open) focusChatInput();
+  });
 
   // 窄屏收起：只在**宽度真的从宽屏掉进窄屏**（跨过 900px）时才收两块。
   // 安卓上点输入框会弹软键盘 ⇒ 浏览器发一次 resize（视口高度变了，宽度一般没变）；
@@ -330,7 +342,12 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     if (!els.floatPanel.hidden && !focusInside(els.floatPanel)) h.showFloatPanel(false);
     if (h.isScoreOpen() && !focusInside(els.scoreBoard)) h.showScoreBoard(false);
   });
-  on(els.btnFloatOpen, 'click', () => h.showFloatPanel(true));
+  // 点那颗「聊天」圆钮展开聊天框 ⇒ 焦点直接放进输入框：点开就是为了说句话，
+  // 能马上打字、回车就发出去（跟 Alt+T 展开时一个样）。
+  on(els.btnFloatOpen, 'click', () => {
+    h.showFloatPanel(true);
+    focusChatInput();
+  });
 
   // Alt+T / Alt+S：展开 / 收起聊天框与分数榜（GTS-15）。
   // 键位查 js/hotkeys.mjs 那张表（跟按钮提示上的徽章是同一份，ADR-0020）。
@@ -355,10 +372,7 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
       const open = !!(els.floatPanel && els.floatPanel.hidden);   // 现在收着就打开
       h.showFloatPanel(open);
       // 打开时把焦点放进聊天输入框：可以直接打字、回车就发出去。
-      // （点那颗圆钮打开时不聚焦 —— 那是「看一眼」，不是「我要说话」）
-      if (open && els.chatInGame && typeof els.chatInGame.focus === 'function') {
-        els.chatInGame.focus();
-      }
+      if (open) focusChatInput();
       return;
     }
     // 分数榜不在就没有可开合的东西（大厅里不显示、练习模式不计分）
