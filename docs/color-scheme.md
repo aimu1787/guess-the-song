@@ -227,7 +227,7 @@
 
 两颗钮都带 `data-theme-toggle` 属性，样式/行为完全一样 —— `js/theme.mjs` 用 `document.querySelectorAll('[data-theme-toggle]')` 把所有这类按钮都收进来（页面以后再加钮，不用改 JS）。图标靠钮上的 `data-mode` 决定显示哪一枚（三枚 `svg.ic` 都写在 DOM 里，用 CSS 挑，切换时不用改 DOM）。
 
-主题钮自己也是一枚 `.iconbtn`，但颜色用了强调色（`--accent` 字 + `--accent-soft` 底），好在一排灰钮里一眼能认出来。
+主题钮自己也是一枚 `.iconbtn`，**跟旁边那颗复制钮一模一样**：中性灰的字、平时不留底色、悬停才亮一下（`--tint-soft`）。（2026-12-06 改：原来字用强调色 `--accent`、悬停用 `--accent-soft-hi`，看着跟别的钮不是一路；用户提了以后改成跟复制钮同一套 —— 一排灰钮里它不再自己跳出来。）
 
 **不加键盘快捷键** —— 键位表（`js/hotkeys.mjs`）已经满了，而且主题钮是「设置类」动作，不该跟游戏键位抢。
 
@@ -329,7 +329,7 @@
 ### 6.5 收编完的结果（2026-12-05）
 
 - 两个 CSS 文件里**剩下的硬编码色只有「实物」和「两套主题都成立的选择态」**：
-  - 黑胶（`.platter` / `.label`）、唱臂的影子、封面问号（`.label::before`）—— 实物，见第三节；
+  - 黑胶（`.platter` / `.label`）、唱臂的影子、封面音符图标（`.label::before`）—— 实物，见第三节；
   - `.play` 的 `color:#fff`（红橙渐变上的白字）、`.sidebtn.sel` / `.red.sel` / `.blue.sel` 的深底浅字 —— 两套主题里都成立，不归 token 管；
   - `js/player.js` 的 `DEFAULT_ART`（默认封面）—— 实物；三个 HTML 的 favicon data-URI —— 图标。
 - **两处小件的影顺手也收了**：上一首 / 下一首那颗钮的影走 `--shadow-sm`（浅色是暖影），加载圈那圈光走 `--halo`（琥珀光，两套都成立）。

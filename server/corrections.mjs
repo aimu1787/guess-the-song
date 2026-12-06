@@ -137,7 +137,7 @@ export function createCorrectionsApi({ store, roomStore, getSession, sendSession
     if (body?.roomId) {
       // 房间客人报（在线模式）：得是这间房的人、得在副歌阶段、得是当前这一首
       const room = roomStore.getRoom(String(body.roomId));
-      if (!room) { json(res, 404, { ok: false, error: '房间不存在（可能服务重启了）' }); return; }
+      if (!room) { json(res, 404, { ok: false, error: '房间不存在' }); return; }
       // 房间里的人按**凭据**认（ADR-0030）：不再信客户端自报的 pid
       const secret = String(req.headers['x-player-secret'] || body?.secret || '');
       const player = secret ? seatOfSecret(room, secret) : null;

@@ -40,7 +40,8 @@ export function createSoloGate({
     els.gateInfo.hidden = false;
     els.gateInfo.textContent = '正在读这个房间的设置…';
     const r = await api(`/api/room/${urlRoom}/state`, null, 'GET');
-    if (!r.ok || !r.state) { els.gateInfo.textContent = '这个房间已经不存在了'; return; }
+    // 房间不在了：这块不写内容（那行提示在下面那块错误行里，写两遍是噪音）
+    if (!r.ok || !r.state) { els.gateInfo.textContent = ''; els.gateInfo.hidden = true; return; }
     const s = r.state;
     const people = s.playerCount || 0;
     // 练习房：没有首数、也不计分 —— 别拿「一局 0 首」这种话吓人
@@ -58,7 +59,7 @@ export function createSoloGate({
     els.nameInput.value = lsGet(LS_NAME) || '';
     if (!urlRoom) els.nameInput.focus();
     if (urlRoom) {
-      els.gateSub.textContent = `加入房间 ${urlRoom}：取个名字就能进`;
+      els.gateSub.textContent = `加入房间 ${urlRoom}`;
       els.davBox.classList.remove('on');
       // 后加入的人不建房，也没资格定歌曲数 / 时长：按钮就叫「加入房间」
       els.btnCreate.hidden = false;
@@ -223,7 +224,8 @@ export function createBidGate({
     els.gateInfo.hidden = false;
     els.gateInfo.textContent = '正在读这个房间的设置…';
     const r = await api(`/api/room/${urlRoom}/state`, null, 'GET');
-    if (!r.ok || !r.state) { els.gateInfo.textContent = '这个房间已经不存在了'; return; }
+    // 房间不在了：这块不写内容（提示在下面那块错误行里）
+    if (!r.ok || !r.state) { els.gateInfo.textContent = ''; els.gateInfo.hidden = true; return; }
     const s = r.state;
     const people = s.playerCount || 0;
     els.gateInfo.textContent = `一局 ${s.totalSongs || 0} 首歌`;
@@ -338,7 +340,7 @@ export function createBidGate({
     els.nameInput.value = lsGet(LS_NAME) || '';
     els.nameInput.focus();
     if (urlRoom) {
-      els.gateSub.textContent = `加入房间 ${urlRoom}：取个名字，选一支队伍`;
+      els.gateSub.textContent = `加入房间 ${urlRoom}`;
       els.davBox.classList.remove('on');
       // 后加入的人不建房：按钮直接叫「加入房间」（建房才叫「建房并开始」）
       els.btnCreate.hidden = false;

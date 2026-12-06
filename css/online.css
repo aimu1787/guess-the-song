@@ -167,8 +167,8 @@
   body.online.guess .mid-info .title::after, body.online.guess .mid-info .artist::after{ content:""; position:absolute; left:0; right:0; top:35%; height:.6em; background:var(--skeleton); border-radius:4px; }
   body.online.guess .mid-info .artist::after{ right:45%; }
   body.online.guess .label img{ visibility:hidden; }
-  /* 封面藏起来的时候，中心只剩一个问号（中心那圈高光早就全局去掉了，这里不用再关） */
-  body.online.guess .label::before{ content:"?"; position:absolute; inset:0; display:flex; align-items:flex-start; justify-content:center; padding-top:11%; font-size:26px; color:rgba(255,255,255,.2); }
+  /* 封面藏起来的时候，唱片中心只剩一个音符图标（图标本体在 css/app.css 的公共规则里，房间页淡一点） */
+  body.online.guess .label::before{ opacity:.2; }
 
   .panel{ background:var(--field); border:1px solid var(--hair); border-radius:14px; padding:12px 14px; }
   .panel-t{ margin:0 0 9px; font-family:inherit; font-weight:600; font-size:14px; line-height:1.3; color:var(--ink); }
@@ -270,6 +270,8 @@
   .gate-theme{ position:absolute; top:14px; right:14px }
   .gate-card h1{ margin:0 0 4px; font-size:22px; }
   .gate-card .muted{ margin:0 0 16px; color:var(--muted); font-size:13px; }
+  /* 建房页那行说明（#gateSub）：离下面的内容近一点 */
+  #gateSub{ margin:0 0 8px; }
   .gate-card input[type=text]{ width:100%; font-size:16px; padding:11px 13px; border-radius:11px; border:1px solid var(--hair); background:var(--field); color:var(--ink); }
   .side-pick{ display:flex; gap:10px; margin-top:14px; }
   .sidebtn{ flex:1; padding:13px; border-radius:13px; border:1px solid var(--ring); background:var(--field); color:var(--ink); cursor:pointer; font-family:inherit; font-weight:700; font-size:15px; line-height:1.2; }
@@ -324,7 +326,9 @@
   .lobby-actions input[type=number]{ width:84px; font-family:inherit; font-weight:600; font-size:14px; line-height:1; padding:9px 10px; border-radius:9px; border:1px solid var(--hair); background:var(--field); color:var(--ink); }
   .lobby-actions label{ font-size:13px; color:var(--muted); }
   .lobby-hint{ font-size:13px; color:var(--muted); margin:10px 0 0; }
-  .ready-line{ font-size:13px; color:var(--muted); margin:6px 0 0; }
+  /* 「已准备 N/M 人」那行字住在「准备」钮那一格里：就跟在钮的右边，
+     宽度按内容来（那个格子是 flex，spacing 由它的 gap 管）。 */
+  .ready-line{ font-size:13px; color:var(--muted); }
   .ready-line.on{ color:var(--accent); }
   .countveil{ position:fixed; inset:0; z-index:60; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; background:var(--veil); backdrop-filter:blur(2px); }
   .countveil[hidden]{ display:none; }
@@ -341,7 +345,7 @@
   .countcancel[hidden]{ display:none; }
   .countcancel:disabled{ opacity:.5; cursor:default; }
   .countcancel:hover{ background:var(--field); }
-  .dav-state{ font-size:13px; margin:8px 0 0; color:var(--muted); }
+  .dav-state{ font-size:13px; color:var(--muted); }
   .dav-state.ok{ color:var(--ok); }
   .dav-state.bad{ color:var(--warn); }
   .lobby-err{ color:var(--err); font-size:13px; margin:8px 0 0; min-height:18px; }

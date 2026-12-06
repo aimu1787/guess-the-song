@@ -61,7 +61,7 @@ export const TIPS = {
   verGh: { text: '去 GitHub 仓库看看这个项目' },
 
   // —— 房间页（solo.html / bid.html）——
-  btnPractice: { text: '一个人开练：不限制歌曲数' },
+  btnPractice: { text: '一个人开练：不限歌曲数' },
   btnCreate: { text: '建房或加入指定的房间' },
   btnCopyLink: { text: '把这个房间的地址复制走' },
   btnThemeGate: { text: '主题：跟随系统' },

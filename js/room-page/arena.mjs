@@ -464,7 +464,6 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
       // 页面自己算出来的数跟别人看到的不一样。快照里还没有（0）就退回首档分。
       const roundMs = s.roundMs || SOLO_TEMPOS.mid.roundMs;
       const nowPoints = s.nowPoints || (ladderOf(roundMs)[0] || { points: 1 }).points;
-      const myMs = (mine && mine.ms) || 0;
       return {
         canGuess,
         canType: canGuess && !already && !myGive,
@@ -480,7 +479,7 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
           ? (already
             ? (s.practice
               ? '你已经答对啦'
-              : `你已经答对啦 · +${(mine && mine.points) || 0} 分（用了 ${(myMs / 1000).toFixed(1)} 秒）`)
+              : `你已经答对啦 · +${(mine && mine.points) || 0} 分`)
             : (s.practice
               ? '猜对了就能听答案'
               : `现在猜对得 ${nowPoints} 分 ⓘ`))

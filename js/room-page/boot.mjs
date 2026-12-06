@@ -276,7 +276,7 @@ export function bootSolo({ createPlayer } = {}) {
 
   // 建房页的「猜歌时长」下拉：选项按服务端的档位表填（秒数只存一份，在 room-protocol.mjs）
   fillTempoOptions(els.soloTempo);
-  // 「练习模式」按钮的小字是写死的一句（一个人 · 不限制歌曲数）：练习房也是一局，
+  // 「练习模式」按钮的小字是写死的一句（一个人 · 不限歌曲数）：练习房也是一局，
   // 时长跟上面那个下拉走，所以这儿不再写秒数（ADR-0023）。
 
   // 曲库配置：先问服务端，问完再画建房页（见 createDavEnv）

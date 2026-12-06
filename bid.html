@@ -26,7 +26,7 @@
   <section class="gate" id="pageCreate">
     <div class="gate-card">
       <!-- 主题钮：建房页还没有房间顶栏，这颗固定在卡片右上角 -->
-      <button class="iconbtn themebtn gate-theme" id="btnThemeGate" data-theme-toggle type="button" aria-label="主题：跟随系统">
+      <button class="iconbtn gate-theme" id="btnThemeGate" data-theme-toggle type="button" aria-label="主题：跟随系统">
         <svg class="ic ic-auto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="8.6"/>
           <path d="M12 3.4a8.6 8.6 0 0 0 0 17.2Z" fill="currentColor" stroke="none"/>
@@ -41,6 +41,7 @@
       </button>
       <h1>歌<sub>er</sub>特熟 · 拍卖</h1>
       <p class="muted" id="gateSub">取个名字，选一支队伍</p>
+      <p class="gate-info" id="gateInfo" hidden></p>
       <input type="text" id="nameInput" maxlength="20" placeholder="你的名字" autocomplete="off" />
       <div class="side-pick">
         <button class="sidebtn red" id="pickRed">加入红队<span class="tcount" id="redCount">0 人</span></button>
@@ -54,7 +55,6 @@
       <span class="songcount-edit" id="gateSongEdit">
         <label class="songcount-row">一局 <input type="number" id="songCount" min="1" max="50" value="10" /> 首歌</label>
       </span>
-      <p class="gate-info" id="gateInfo" hidden></p>
       <button class="createbtn" id="btnCreate">建房并开始</button>
       <p class="gate-err" id="createErr"></p>
     </div>
@@ -76,7 +76,7 @@
     <div class="mhead-r">
       <button class="iconbtn" id="btnCopyLink" aria-label="复制房间链接"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2.4"/><path d="M15 5.5A2.5 2.5 0 0 0 12.5 3H6a3 3 0 0 0-3 3v6.5A2.5 2.5 0 0 0 5.5 15"/></svg></button>
       <!-- 主题钮：三态三枚图标，按钮上的 data-mode 换图标（换 DOM 会抖一下） -->
-      <button class="iconbtn themebtn" id="btnTheme" data-theme-toggle type="button" aria-label="主题：跟随系统">
+      <button class="iconbtn" id="btnTheme" data-theme-toggle type="button" aria-label="主题：跟随系统">
         <svg class="ic ic-auto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="12" cy="12" r="8.6"/>
           <path d="M12 3.4a8.6 8.6 0 0 0 0 17.2Z" fill="currentColor" stroke="none"/>
@@ -107,14 +107,14 @@
         <div class="rename"><input id="lrenameBlue" maxlength="12" placeholder="改队名（你是队长）" /></div>
       </div>
     </div>
+    <p class="songcount-view" id="songCountView">一局 10 首歌</p>
+    <p class="dav-state" id="davState">曲库：还没检查</p>
     <div class="lobby-actions">
       <button class="primary" id="btnReady">准备</button>
-      <span class="songcount-view" id="songCountView">一局 10 首歌</span>
+      <span class="ready-line" id="readyLine"></span>
       <button class="linkbtn" id="btnSwitchSide">换到另一队</button>
     </div>
-    <p class="dav-state" id="davState">曲库：还没检查</p>
     <p class="lobby-err" id="lobbyErr"></p>
-    <p class="ready-line" id="readyLine"></p>
   </section>
 
   <!-- ============ 游戏：只有唱机和竞拍 ============ -->

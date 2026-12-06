@@ -180,7 +180,7 @@ describe('GTS-22 · 纠错面', () => {
       roomId: '没有这个房间', pid: pidA, fields: { title: '错了' },
     });
     assert.equal(gone.status, 404);
-    assert.equal(gone.body.error, '房间不存在（可能服务重启了）');
+    assert.equal(gone.body.error, '房间不存在');
   });
 
   test('房间客人报：副歌阶段、就是这一首 ⇒ 收进表里，房间里多一行日志（不带歌名）', async () => {

@@ -308,7 +308,7 @@ docker rm -f sa-cold            # 路径 B
 
 1. **只建房不落盘，重启后房间没了（已修复）。**
    现象：`POST /api/room` 成功返回 `roomId`，但此时数据库里没有这个房间；
-   `docker compose restart` 之后 `GET /api/room/<rid>/state` 返回 `{"error":"房间不存在（可能服务重启了）"}`，
+   `docker compose restart` 之后 `GET /api/room/<rid>/state` 返回 `{"error":"房间不存在"}`，
    日志里也没有「接回了 N 个房间」。
    原因：建房那一支（`js/room/router.mjs` 的建房间分支）没有调 `ctx.save(room)`，
    要等一次「有变更」的操作（join / ready / chat / loaded …，`changed` 为真）才会攒脏落盘。

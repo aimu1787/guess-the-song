@@ -126,7 +126,7 @@ export function createRouter(ctx) {
     }
 
     const room = ctx.rooms.get(parts[2]);
-    if (!room) { json(res, 404, { error: '房间不存在（可能服务重启了）' }); return true; }
+    if (!room) { json(res, 404, { error: '房间不存在' }); return true; }
     const action = parts[3] || '';
 
     // 认人（ADR-0030）：**凭据**才是座位的通行证，客户端自报的 pid 不再作数。
