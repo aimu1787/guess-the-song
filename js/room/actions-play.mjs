@@ -124,6 +124,9 @@ async function ready(ctx, room, msg) {
   // 结算阶段（表态窗口开着）：「准备」的意思是「我要参加下一局」（ADR-0035）。
   // 本局玩家都准备好了 ⇒ 把没表态的人移出房间 ⇒ 复位 ⇒ 按移出之后的房间判能不能起跑。
   if (windowOpen(room)) {
+    // 先移人，再算「本局玩家」名单（ADR-0035）：名单里混着已经掉线走掉的人，
+    // 这一轮就永远等不齐 —— 移出必须发生在名单算出来之前。
+    ctx.flow.dropOffline(room, { keep: pid });
     const ids = againIds(room);
     if (!ids.includes(pid)) {
       return { status: 400, body: { ok: false, error: '这一局你不在里面' }, changed: false };
@@ -272,8 +275,10 @@ async function rematch(ctx, room, msg) {
   }
   room.rematch.set(pid, choice);
   addLog(room, `${player.name} 选择了再来一局`);
-  // 第一个表态的人：结算时离线的人直接请出去（他没法表态，也没法参加下一局）
-  if (againIds(room).length === 1) ctx.flow.dropOffline(room);
+  // 谁表态都把结算时离线的人请出去（他没法表态，也没法参加下一局）。
+  // 不是「只有第一个人表态才清一次」：人是陆续掉线的，等第二个人表态时才掉线的那个
+  // 也得清掉 —— 不然他一直占着「本局玩家」的名额，这一局永远等不齐（ADR-0035）。
+  ctx.flow.dropOffline(room, { keep: pid });
   // 3c-4：原来这里会落盘 → 收敛后由 router 统一落盘
   return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: true };
 }

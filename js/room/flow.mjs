@@ -186,6 +186,9 @@ export function createFlow(ctx) {
     room.sides[p.side].members = room.sides[p.side].members.filter((x) => x !== pid);
     room.ready.delete(pid);
     room.loaded.delete(pid);       // 都走了还留着「已加载」会卡住下一首
+    // 走掉的人不再算「表态过」（ADR-0035）：他占着「本局玩家」的名额不放，
+    // 大厅里的「已表态 N/M」也会把他算进 N 里 —— 两边对不上。
+    room.rematch.delete(pid);
     // 走掉的人不该继续占着「该谁定起点」
     if (room.claimTurnId === pid) room.claimTurnId = '';
     const res = room.clients.get(pid);
@@ -224,13 +227,22 @@ export function createFlow(ctx) {
     return { changed: false };       // 3c-4：这一支没落盘 → changed = false
   }
 
+  // 「这个人还在不在」：看的是**有没有活的 SSE 连接**（room.clients），不是座位上那个
+  // online 标记 —— 那个标记只是进房时先摆着的，ADR-0031 的教训：只 join 不连事件流的
+  // 请求会把座位永远标成「在线」，害得该收的人收不掉。
+  function isHere(room, p) {
+    return room.clients.has(p.id);
+  }
+
   // 结算时离线的人：移出房间（ADR-0035）
   // 别人选了「再来一局」时就把他们请出去：离线的人没法表态，也没法参加下一局，
   // 把他留在房里只会占着名字、让大厅里的名单看着还有人。
-  function dropOffline(room) {
+  // opts.keep：正在操作的那个人别动（他刚点了「再来一局」，别把他自己请出去）。
+  function dropOffline(room, opts = {}) {
     const gone = [];
     for (const p of [...room.players.values()]) {
-      if (p.online) continue;
+      if (opts.keep && p.id === opts.keep) continue;
+      if (isHere(room, p)) continue;
       leave(room, p.id, { logText: `${p.name} 不在线，被移出房间`, reason: 'moved' });
       gone.push(p.id);
     }
@@ -246,12 +258,13 @@ export function createFlow(ctx) {
       const p = room.players.get(id);
       if (!p) continue;
       // 离线的人跟「没选」不是一回事：他没法表态，说法也不该是「自动离开」
-      const logText = !p.online
+      const offline = !isHere(room, p);
+      const logText = offline
         ? `${p.name} 不在线，被移出房间`
         : (opts.timeout
           ? `${p.name} ${REMATCH_WINDOW_MS / 1000} 秒没选，自动离开了房间`
           : `${p.name} 没选「再来一局」，被移出房间`);
-      const reason = (!p.online || !opts.timeout) ? 'moved' : 'timeout';
+      const reason = (offline || !opts.timeout) ? 'moved' : 'timeout';
       leave(room, id, { logText, reason });
       gone.push(id);
     }

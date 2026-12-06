@@ -135,6 +135,9 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
       clearIdentity: () => h.clearIdentity(),
       // 凭据作废（ADR-0030）：服务端说「这个座位已经不是你的了」⇒ 页面决定去哪儿
       onCredentialLost: () => { if (h.onCredentialLost) h.onCredentialLost(); },
+      // 服务端说「你被移出房间了」（ADR-0035）：同样是页面决定去哪儿 ——
+      // 少了这一条，被移出的人只丢了身份，还杵在结算页上不知道发生了什么。
+      onLeft: (reason) => { if (h.onLeft) h.onLeft(reason); },
       // 离开按钮的禁用/报错两页写法一模一样，就搁这儿
       onLeaveStart: () => { els.btnLeave.disabled = true; },
       onLeaveFail: (r) => { els.btnLeave.disabled = false; setStatus(r.error || '离开失败'); },
