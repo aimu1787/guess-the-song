@@ -10,11 +10,23 @@
  * 顶层零副作用：纯函数，不碰 document / window。
  */
 
-/* 房里的人（在线成员）：单排页是那个「所有人」队伍，拍卖页是两支队伍合起来 */
+/* 房里的人（**全部成员**，含掉线的）：单排页是那个「所有人」队伍，拍卖页是两支队伍合起来 */
 export function roomMembers(s, hooks = {}) {
   if (hooks.soloSideOf) return (hooks.soloSideOf(s) || {}).members || [];
   const t = (s && s.sides) || {};
   return [...((t.red && t.red.members) || []), ...((t.blue && t.blue.members) || [])];
+}
+
+/* 在线的人（人数类口径用这个）：掉线的（online === false）不算人数（ADR-0033）。
+ * 已离场的人本来就不在成员表里 —— leave 把他从 room.players 与队成员里摘掉了，
+ * ADR-0032 只把分留在 leftScores 里 —— 所以滤掉掉线的就够了。 */
+export function onlineOnly(list) {
+  return (list || []).filter((m) => m.online !== false);
+}
+
+/* 房里在线的人：单排页是那个「所有人」队伍，拍卖页是两支队伍合起来 */
+export function onlineMembers(s, hooks = {}) {
+  return onlineOnly(roomMembers(s, hooks));
 }
 
 /* 我准备好了没（只看自己那一条；pid 对不上就是没准备好） */
