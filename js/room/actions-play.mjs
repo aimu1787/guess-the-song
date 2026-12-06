@@ -228,6 +228,7 @@ async function rematch(ctx, room, msg) {
     room.playerScores.clear();
     room.solvedCount.clear();
     room.playerTimes.clear();   // 总用时也清零（跟比分一起回到新一局）
+    room.leftScores.clear();    // 已离场的人留下的分也清零（他是上一局的人，ADR-0032）
     room.songIndex = 0;
     room.round = 1;
     room.phase = 'lobby';

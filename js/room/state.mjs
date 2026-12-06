@@ -60,7 +60,23 @@ export function standingsOf(room) {
       side: p.side,
       points: room.playerScores.get(pid) || 0,
       correct: room.solvedCount.get(pid) || 0,
-      timeMs: room.playerTimes.get(pid) || 0    // 总用时（同分时排先后用）
+      timeMs: room.playerTimes.get(pid) || 0,   // 总用时（同分时排先后用）
+      online: !!p.online,          // 在线标记（跟大厅一个口径）
+      left: false                   // 还在房里
+    });
+  }
+  // 已经离场的人（ADR-0032）：分没丢，榜上留着，标「已离场」。
+  // 他们的 id 是空串 ⇒ 客户端不会把哪一行当成「我」（人已经不在房里了）。
+  for (const r of room.leftScores.values()) {
+    list.push({
+      id: '',
+      name: r.name,
+      side: r.side,
+      points: r.points || 0,
+      correct: r.correct || 0,
+      timeMs: r.timeMs || 0,
+      online: false,
+      left: true
     });
   }
   list.sort((a, b) => (b.points - a.points) || (a.timeMs - b.timeMs) || (b.correct - a.correct) || a.name.localeCompare(b.name, 'zh'));
@@ -271,6 +287,10 @@ export function makeRoom(opts = {}) {
     playerScores: new Map(),  // pid → 个人得分（结算排名用）
     solvedCount: new Map(),   // pid → 猜对了几次
     playerTimes: new Map(),   // pid → 答对那几回的用时之和（毫秒）—— 同分时排先后（ADR-0014）
+    // 已经离场的人留下的分（ADR-0032）：键 = 玩家身份（clientId），值 = {name, side, points, correct, timeMs}。
+    // 座位没了分不能跟着没 —— 挪到这里，他再进同一个房间就把分拿回去；
+    // 榜上他还在，标「已离场」（新一局开始时一起清掉，见 actions-play.mjs / game.mjs）。
+    leftScores: new Map(),
     soloCorrect: [],          // 单排模式：这一首已经答对的人（每人一份：得了多少分、用了几秒）
     nowPoints: 0,             // 「现在猜对得几分」—— 单排猜歌阶段，随用时往下掉（ADR-0014）
     rematch: new Map(),       // pid → 'again' | 'quit'（结算页的表态）

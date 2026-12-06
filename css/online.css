@@ -372,6 +372,11 @@
   .sb-list li.me .sb-name{ color:var(--accent); font-weight:600; }
   .sb-list .sb-name.red{ color:var(--team-red); }
   .sb-list .sb-name.blue{ color:var(--team-blue); }
+  /* 每一行前面挂一个在线标记（小圆点，跟大厅成员列表同一套口径）：绿 = 在线，灰 = 离线 */
+  .sb-list li .tagon{ width:7px; height:7px; border-radius:50%; background:var(--ok); flex:none; align-self:center; }
+  .sb-list li .tagon.off{ background:var(--muted); }
+  /* 已离场的人：名字后面挂一个小标签（分还在，人已经不在房间里了，ADR-0032） */
+  .sb-list .sb-tag{ flex:none; align-self:center; font-size:10px; line-height:1; padding:2px 5px; border-radius:5px; color:var(--muted); background:var(--field); border:1px solid var(--hair); }
 
   /* ---- 右下角悬浮：聊天 + 动态 ---- */
   .floatpanel{ position:fixed; right:16px; bottom:calc(48px + env(safe-area-inset-bottom)); z-index:40; width:min(330px,calc(100vw - 32px)); background:var(--glass); border:0; border-radius:14px; overflow:hidden; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }

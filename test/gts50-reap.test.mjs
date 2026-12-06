@@ -77,9 +77,12 @@ async function roomOf(store, { name = '小明', clientId = 'c-a', practice = fal
 }
 
 // 那个标签页还开着 ⇒ 它的 SSE 连接还在（房里的 clients 是 pid → SSE 响应）
+// 连接上的响应得会 write —— 广播（store.mjs 的 broadcast）就是往它身上写快照，
+// 不会写就等于连接断了，回收器会把人当掉线的收走。
 function connect(store, roomId, pid) {
   const room = store.rooms.get(roomId);
   const res = mkRes();
+  res.write = () => {};
   room.clients.set(pid, res);
   return res;
 }

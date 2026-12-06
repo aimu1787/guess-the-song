@@ -32,6 +32,7 @@ export function createGame(ctx) {
       room.settled = false;
       room.solvedCount.clear();
       room.playerTimes.clear();   // 总用时也清零（ADR-0014）
+      room.leftScores.clear();    // 已离场的人留下的分也清零（他是上一局的人，ADR-0032）
       room.rematch.clear();
       room.bids = { red: null, blue: null };
       room.bidBy = { red: '', blue: '' };

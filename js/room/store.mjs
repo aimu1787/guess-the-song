@@ -51,6 +51,7 @@ export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
       playerScores: [...room.playerScores.entries()],
       solvedCount: [...room.solvedCount.entries()],
       playerTimes: [...room.playerTimes.entries()],   // 总用时（毫秒）—— 同分时排先后用
+      leftScores: [...room.leftScores.entries()],      // 已离场的人留下的分（ADR-0032）
       songIndex: room.songIndex,
       usedSongs: [...room.usedSongs],
       songs: [...room.songs.entries()],
@@ -118,6 +119,11 @@ export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
       for (const [pid, pts] of rec.playerScores || []) room.playerScores.set(pid, pts);
       for (const [pid, c] of rec.solvedCount || []) room.solvedCount.set(pid, c);
       for (const [pid, ms] of rec.playerTimes || []) room.playerTimes.set(pid, ms);
+      // 已离场的人留下的分（ADR-0032）：键 = 玩家身份，老记录没这个字段 ⇒ 空
+      for (const [cid, r] of rec.leftScores || []) {
+        if (!cid || !r) continue;
+        room.leftScores.set(cid, { name: r.name || '匿名', side: r.side || 'solo', points: r.points || 0, correct: r.correct || 0, timeMs: r.timeMs || 0 });
+      }
       room.score = { red: (rec.score && rec.score.red) || 0, blue: (rec.score && rec.score.blue) || 0 };
       for (const p of rec.players) {
         // clientId 也存下来（ADR-0028）：重启后座位还认得「是哪个浏览器的人」，

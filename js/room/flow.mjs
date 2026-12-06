@@ -63,7 +63,7 @@ export function createFlow(ctx) {
     const rawName = String(name || '').trim().slice(0, 20);
     const cleanName = rawName || '匿名';
     // 单排模式没有队伍，所有人都在「所有人」这一组
-    const wantSide = room.mode === 'solo' ? 'solo' : (side === 'blue' ? 'blue' : 'red');
+    let wantSide = room.mode === 'solo' ? 'solo' : (side === 'blue' ? 'blue' : 'red');
     const cid = String(clientId || '').trim();
     const sec = String(secret || '').trim();
 
@@ -120,6 +120,16 @@ export function createFlow(ctx) {
     }
 
     const newPid = randomBytes(8).toString('hex');
+    // 分跟着人走（ADR-0032）：这个人之前在这个房间离场过（或者掉线太久被收了座位）⇒
+    // 把他的分拿回来；队也回他离开时的那支队 —— 分不该在两支队之间漂。
+    const back = cid ? room.leftScores.get(cid) : null;
+    if (back) {
+      room.leftScores.delete(cid);
+      room.playerScores.set(newPid, back.points || 0);
+      room.solvedCount.set(newPid, back.correct || 0);
+      room.playerTimes.set(newPid, back.timeMs || 0);
+      wantSide = back.side || wantSide;
+    }
     const p = {
       id: newPid,
       clientId: cid,
@@ -153,6 +163,21 @@ export function createFlow(ctx) {
     const p = room.players.get(pid);
     if (!p) return { changed: false };
     room.players.delete(pid);
+    // 分跟着人走（ADR-0032）：座位没了，分不能跟着没 ——
+    // 把这个人的分挪到「已离场」名单（键 = 玩家身份），他再进同一个房间就把分拿回去；
+    // 榜上他还在，标「已离场」。队伍总分不动：这些分是他替队挣的。
+    if (p.clientId) {
+      room.leftScores.set(p.clientId, {
+        name: p.name,
+        side: p.side,
+        points: room.playerScores.get(pid) || 0,
+        correct: room.solvedCount.get(pid) || 0,
+        timeMs: room.playerTimes.get(pid) || 0
+      });
+    }
+    room.playerScores.delete(pid);
+    room.solvedCount.delete(pid);
+    room.playerTimes.delete(pid);
     room.sides[p.side].members = room.sides[p.side].members.filter((x) => x !== pid);
     room.ready.delete(pid);
     room.loaded.delete(pid);       // 都走了还留着「已加载」会卡住下一首

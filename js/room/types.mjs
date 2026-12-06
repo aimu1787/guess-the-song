@@ -45,6 +45,7 @@
  * 其余字段（标量 / Map / Set）：ownerId / mode / totalSongs / soloDur / phase / startLock /
  *   emptySince（房间从什么时候起空着的；0 = 还有人）/
  *   playerScores / playerTimes / solvedCount / nowPoints / rematch / songIndex / songId / songKey / songs / songTitle /
+ *   leftScores（已离场的人留下的分：键 = 玩家身份，ADR-0032）/
  *   songArtist / songDuration / chorusAt / chorusBySong / usedSongs / round / bidTurn /
  *   bidDeadline / countdownUntil / nextSongAt / nextSongId / nextSongDuration / nextLoaded /
  *   awaitingLoad / settleAt / settled / lastBidder / winner / activeSide / transferred / startAt /

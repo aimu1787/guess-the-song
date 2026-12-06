@@ -245,6 +245,7 @@ describe('GTS-11 · 房间里按用时给分', () => {
       playerScores: new Map([['a', 6], ['b', 6]]),
       solvedCount: new Map([['a', 1], ['b', 1]]),
       playerTimes: new Map([['a', 3000], ['b', 9000]]),
+      leftScores: new Map(),   // 已离场的人留下的分（ADR-0032）——真房间一定有，手造的也得摆上
     };
     const list = standingsOf(room);
     assert.equal(list[0].id, 'a', '同分同首数 ⇒ 总用时短的排前面');

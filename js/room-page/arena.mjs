@@ -498,9 +498,10 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
           rows: all.map((x) => ({
             me: x.id === meId(), rank: x.rank, name: x.name, points: x.points,
             // 总用时：答对那几回的用时之和（同分时排先后；一次没答对的人不写这一项）
-            sub: x.correct > 0
+            // 已离场的人（ADR-0032）：他不在房间里了，但分还在这一局里 —— 标出来
+            sub: `${x.left ? '已离场 · ' : ''}` + (x.correct > 0
               ? `（猜对 ${x.correct} 首 · 总用时 ${((x.timeMs || 0) / 1000).toFixed(1)} 秒）`
-              : `（猜对 ${x.correct} 首）`,
+              : `（猜对 ${x.correct} 首）`),
           })),
         }],
       };
@@ -592,12 +593,16 @@ export function createBidView({ els, pid, mySide, randomStart, syncClaimButtons 
       const all = (s.playerScores || []).slice();
       const col = (key) => {
         const t = s.sides[key];
-        const ids = new Set(t.members.map((m) => m.id));
-        const list = all.filter((x) => ids.has(x.id));
+        // 按「这一行属于哪支队」分，不按现在在房里的成员名单分：
+        // 已经离场的人（ADR-0032）分还是算在这支队头上，得在这份排名里看得见
+        const list = all.filter((x) => x.side === key);
         return {
           title: `${t.name} · 个人排名`,
           empty: '没有人得分',
-          rows: list.map((x) => ({ me: x.id === meId(), rank: x.rank, name: x.name, points: x.points })),
+          rows: list.map((x) => ({
+            me: x.id === meId(), rank: x.rank, name: x.name, points: x.points,
+            sub: x.left ? '已离场' : '',
+          })),
         };
       };
       return {
