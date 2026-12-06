@@ -71,10 +71,15 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     h.renderScoreBoard(s);
     h.renderChat(s);
     h.playLogSfx(s);
+    // 播放在前、界面在后：播放器那边也会写「纠错」那颗按钮的显隐
+    //（js/player.js:533「没有曲库位置就藏起来」—— 房间页的歌没有曲库位置 ⇒ 它会藏）。
+    // 房间页自己的规则是「只在副歌阶段显示」（js/room-page/arena.mjs）⇒ 谁最后写谁说了算，
+    // 所以界面要放在播放器后面（ADR-0039：这两处规则原本互相盖，一首歌超时没人猜对时
+    // 状态冻结、再没有快照 ⇒ 按钮永远出不来）。
+    h.syncPlayback(s, prev);
     if (showLobby) h.renderLobby(s);
     else h.renderArena(s);
     h.renderSettle(s);
-    h.syncPlayback(s, prev);
     h.maybeReplayTogether(s);
   }
 

@@ -54,7 +54,7 @@ export const TIPS = {
   davMissingSummary: { text: '没刮到封面的那些歌' },
   davMissingSave: { text: '把这份清单存成文件' },
   davCorrections: { text: '看谁报了哪些错，改过的歌不会再被重新刮削' },
-  btnCorrection: { text: '报错：这首歌的信息不对' },
+  btnCorrection: { text: '纠错' },
   cidSave: { text: '保存这个 Client ID' },
   btnTheme: { text: '主题：跟随系统' },
   appVer: { text: '版本号：点开看更新记录' },
