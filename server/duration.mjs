@@ -8,7 +8,7 @@
 //      （实测 163 秒 vs 真歌 180 秒，约差 9%）⇒ 这是**估计值**，必须标出来。
 //
 // 估计值够用来定起点：起点落在 [3, 歌长-30]，偏小 ⇒ 起点仍在歌里（只是分布偏前一点）。
-// 客户端后来报上来的精确歌长会纠正它，但纠正**不换段**（否则猜到一半音乐会跳到别处，
+// 服务端自己等到的精确歌长会纠正它，但纠正**不换段**（否则猜到一半音乐会跳到别处，
 // 见 js/room/actions-lobby.mjs 的 `duration` 动作）。
 //
 // 本模块顶层零副作用：只定义函数，不 spawn、不读文件（一切发生在显式调用时）。
@@ -16,7 +16,7 @@ import { spawn } from 'node:child_process';
 import { basicAuth, encodeRel } from './dav-proxy.mjs';
 import { cachedTotalFor } from './clip.mjs';
 
-// 探测的超时：DAV 卡住时不能把开局拖住（超过这个数就当「不知道」，退回客户端报歌长的老路）。
+// 探测的超时：DAV 卡住时不能把开局拖住（超过这个数就当「不知道」，服务端自己在后台继续等精确值）。
 const PROBE_TIMEOUT_MS = 2000;
 
 // ffprobe 远程探一个音频文件的长度（秒）：只读文件头，不等整首下载完。
@@ -62,7 +62,7 @@ export function probeRemoteDuration(ffprobePath, sess, rel, { timeoutMs = PROBE_
 // 这一首多长（秒）：{ sec, estimated }。
 //   info 缓存命中 ⇒ { sec, estimated: false }（精确值）；
 //   ffprobe 探到 ⇒ { sec, estimated: true }（估计值，差几秒是常事）；
-//   都没有 ⇒ { sec: 0, estimated: false }（「不知道」：退回客户端报歌长的老路）。
+//   都没有 ⇒ { sec: 0, estimated: false }（「不知道」：服务端自己在后台继续等精确值，ADR-0044）。
 export async function songDurationFor(ffprobePath, sess, rel, deps = {}) {
   const cached = deps.cachedTotalFor ? deps.cachedTotalFor(rel) : cachedTotalFor(rel);
   if (cached > 0) return { sec: cached, estimated: false };

@@ -2,7 +2,8 @@
  * 落盘（SQLite）：只在服务端跑。
  *
  * 存四样东西，都用 KV 的思路存，别拆关系表：
- *   1) chorus_cache  曲库相对路径 → 副歌起点（秒）。重启后不用重算，也不会再从 0000 开始播；
+ *   1) chorus_cache  曲库相对路径 → 副歌起点（秒）。**没人写它了**（ADR-0044：副歌起点只由服务端
+ *      分析整首得出，客户端不再上报）⇒ 表留着不删（仓库没有迁移机制，删表要动部署库），读写代码已删；
  *   2) song_keys     曲库相对路径 → 稳定的 songKey。songKey 一旦变了，浏览器里按它存的缓存全废；
  *   3) rooms         一个房间一整份 JSON（玩家、比分、第几首、聊天…），重启后房间还能接着来；
  *   4) song_corrections 纠错报告的收件箱（ADR-0022）：曲库里哪首歌被报了什么错、主人改了没有。
@@ -47,6 +48,8 @@ export function openStore(path = ':memory:') {
   db.exec('PRAGMA synchronous = NORMAL');
   db.exec(`
     CREATE TABLE IF NOT EXISTS chorus_cache (
+      -- 没人写这张表了（ADR-0044）：副歌起点只由服务端分析整首得出。
+      -- 表留着不删：仓库没有迁移机制，删表要动部署库。
       rel        TEXT PRIMARY KEY,
       at         REAL NOT NULL,
       updated_at INTEGER NOT NULL
@@ -78,11 +81,7 @@ export function openStore(path = ':memory:') {
     );
   `);
 
-  const qChorusAll = db.prepare('SELECT rel, at FROM chorus_cache');
-  const qChorusPut = db.prepare(
-    'INSERT INTO chorus_cache (rel, at, updated_at) VALUES (?, ?, ?) '
-    + 'ON CONFLICT(rel) DO UPDATE SET at = excluded.at, updated_at = excluded.updated_at'
-  );
+  // chorus_cache 的读写已删（ADR-0044）：副歌起点只由服务端分析整首得出，客户端不再上报。
   const qKeyAll = db.prepare('SELECT rel, key FROM song_keys');
   const qKeyPut = db.prepare('INSERT INTO song_keys (rel, key) VALUES (?, ?) ON CONFLICT(rel) DO UPDATE SET key = excluded.key');
   const qRoomAll = db.prepare('SELECT id, json FROM rooms ORDER BY updated_at DESC');
@@ -117,16 +116,6 @@ export function openStore(path = ':memory:') {
   );
 
   return {
-    /** 已经算出来的副歌起点：Map(rel → 秒) */
-    chorusAll() {
-      const out = new Map();
-      for (const row of qChorusAll.all()) out.set(row.rel, Number(row.at));
-      return out;
-    },
-    setChorus(rel, at) {
-      if (!rel) return;
-      qChorusPut.run(rel, Number(at) || 0, Date.now());
-    },
     /** 歌曲稳定 id：Map(rel → songKey) */
     keysAll() {
       const out = new Map();

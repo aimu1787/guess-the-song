@@ -27,7 +27,7 @@ import { elapsedOf, pointsFor } from '../score-ladder.mjs';
 export function createPlayActions(ctx) {
   // 装配顺序（SPEC）：ctx → songs → flow → game → actions-*，所以这里 ctx.flow / ctx.game 已就位。
   if (!ctx || !ctx.flow || !ctx.game) throw new Error('createPlayActions: ctx 未装配');
-  return { guess, ready, songs, chat, state, chorus, rematch, debug };
+  return { guess, ready, songs, chat, state, rematch, debug };
 }
 
 // 脱敏（ADR-0026）：歌名还压着才遮 —— 揭底之后歌名本来就公开了，再遮是白遮。
@@ -242,30 +242,6 @@ async function chat(ctx, room, msg) {
 async function state(ctx, room, msg) {
   const { pid } = msg;
   return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: false };
-}
-
-// 谁先算出来副歌起点，就共享给全房间，省得每个人都下一遍整首。
-// 带歌号（body.song）= 报的是**下一首**（ADR-0036）：换歌倒计时里客户端就把下一首的副歌起点
-// 报上来（那时候下一首已经定了，但这一首还在副歌里播）⇒ 报错了会污染这一首的 chorusAt。
-// ⇒ 带歌号且那一首不是「当前这一首」时，只按歌号存（缓存 + 落盘），不动 room.chorusAt。
-async function chorus(ctx, room, msg) {
-  const { pid, player, body } = msg;
-  // 不在房里的人不许改房间的副歌起点（别的 action 都先查这一条）
-  if (!player) return { status: 400, body: { error: '你不在这个房间里' }, changed: false };
-  const at = Number(body?.at);
-  if (!isFinite(at) || at < 0) return { status: 400, body: { error: '副歌起点不合法' }, changed: false };
-  const sid = typeof body?.song === 'string' && body.song ? body.song : '';
-  const isCurrent = !sid || sid === room.songId;
-  const floor = Math.floor(at);
-  if (isCurrent) room.chorusAt = floor;
-  // 服务器记住这首歌的副歌起点：同一首歌再出现（换一局、下一轮）直接复用
-  const rel = sid ? room.songs.get(sid) : room.songs.get(room.songId);
-  if (rel) {
-    ctx.caches.chorusCache.set(rel, floor);
-    if (ctx.store) { try { ctx.store.setChorus(rel, floor); } catch { /* 下次再存 */ } }
-    if (sid) room.chorusBySong.set(sid, floor);
-  }
-  return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: true };
 }
 
 // 结算页：每人表态「再来一局」（= 参加下一局）还是「离开房间」（自己走人）。

@@ -10,6 +10,9 @@
 //   旧口径把两者混在一起：404 ⇒ 回落整首 ⇒ 整首用的是**同一个号** ⇒ 又 404
 //   ⇒ 控制台里多一条整首请求，房间页那条「正在加载」也永远等不到东西。
 //   正确的口径：404 = 这一首没法放 ⇒ 不回落、也不重试（同一个号再问一次还是 404）。
+//
+// ADR-0044 之后**没有整首可退**了：服务端硬依赖 ffmpeg，房间页的音频一律是「歌里的某一段」。
+// 所以 502（这一段切不出来）的口径也一起变了：不回落整首 ⇒ 这一轮不出声（重试三次都不成就不出声）。
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -36,7 +39,7 @@ async function run({ clipStatus = 404 } = {}) {
     const u = String(url);
     log.fetches.push(u);
     if (u.includes('&info=1')) {
-      return { ok: true, json: async () => ({ clip: true, total: 200, chorusAt: 100 }) };
+      return { ok: true, json: async () => ({ total: 200, chorusAt: 100 }) };
     }
     return { ok: false, status: clipStatus, arrayBuffer: async () => new ArrayBuffer(0) };
   };
@@ -53,7 +56,6 @@ async function run({ clipStatus = 404 } = {}) {
     stopPlayback() {},
     rememberClipBytes: () => true,
     hasClipBytes: () => false,
-    rememberWholeBytes: () => true,
   };
 
   const rt = createSongRuntime({
@@ -107,9 +109,9 @@ describe('ADR-0041 · 404 = 服务端不认这个歌号', () => {
     assert.equal(clipReqs(log).length, 1, `片段请求只该发一次，实际：${JSON.stringify(clipReqs(log))}`);
   });
 
-  test('502（这一段切不出来）：照旧回落整首 —— 这条口径没变', async () => {
+  test('502（这一段切不出来）：没有整首可退 ⇒ 这一轮不出声（ADR-0044）', async () => {
     const log = await run({ clipStatus: 502 });
-    assert.equal(log.songs.length, 1, '切不出来就该改放整首');
-    assert.equal(log.songs[0].whole, true, '装的是整首');
+    assert.deepEqual(wholeReqs(log), [], `不该有整首请求，实际：${JSON.stringify(log.fetches)}`);
+    assert.deepEqual(log.songs, [], `切不出来就不给播放器装东西，实际：${JSON.stringify(log.songs)}`);
   });
 });

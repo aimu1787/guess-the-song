@@ -298,7 +298,7 @@ export function createFlow(ctx) {
   // 老做法是 `beginSoloGuessing()` 在开局那一刻才抽第一段的起点 ⇒ 客户端直到 60s
   // 才知道要播哪一段，只能现取 ⇒ 服务端现切（弱网下 2~3 秒）⇒ 开播卡住。
   // 这里提前定：歌长一知道就把第一段、第二段的起点都抽好，随快照下发。
-  // 歌长还不知道 ⇒ 返回 false，等 `/duration` 报上来再来一次（actions-lobby.mjs 那一支）。
+  // 歌长还不知道 ⇒ 返回 false，等歌长读出来再来一次（js/room/songs.mjs 的 planCurrentSongLength，ADR-0044）。
   //
   // prepared（ADR-0011）：副歌里服务端就按「下一首」定好的起点。
   // 客户端在副歌里就是按这个起点把下一首的片段取回来了 ⇒ 换过去时**沿用**，
@@ -319,7 +319,7 @@ export function createFlow(ctx) {
     if (!room.songDuration) {
       // 歌长还不知道：第一段和下一段的起点都待定（0 —— 不是「没有下一段」）
       if (!room.startAt) { room.nextStartAt = 0; room.thirdStartAt = 0; }
-      return false;         // 等 `/duration` 报上来再来一次
+      return false;         // 等歌长读出来再来一次（ADR-0044：服务端自己等，客户端不再上报）
     }
     if (room.startAt > 0) return false;         // 已经定过了（客户端可能已经按它预取过，别改）
     const sec = randomStartSec(room.songDuration);
@@ -394,7 +394,7 @@ export function createFlow(ctx) {
   // 单排模式换片段：起点用**上一段开始时就定好的那个**，到点直接切，不再当场随机
   //（ADR-0001：服务端唯一定义起点，各端提前预取的就是这个值）。
   // 3d：now 是「重排起点」（resegmentSolo）的透传位：tick 传自己的 now，action 调用点不传 → 默认真实时钟。
-  // 换段本身不读时钟；当前游戏路径也不在这里重排起点（歌长读出来时由 action 路径触发），
+  // 换段本身不读时钟；当前游戏路径也不在这里重排起点（歌长读出来时由后台等待触发，ADR-0044），
   // 所以这里只占位不改行为（签名与注入面保持一致）。
   function nextSoloSegment(room, now = Date.now()) {
     void now;

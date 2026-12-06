@@ -32,7 +32,7 @@ test('同一首歌同时只算一次：三个玩家一起问，只下载一次�
   ]);
   assert.equal(reads, 1, '整首只下载一次');
   assert.equal(computes, 1, '整首只解码一次');
-  assert.deepEqual(a, { clip: true, total: 273, chorusAt: 69 });
+  assert.deepEqual(a, { total: 273, chorusAt: 69 });
   assert.deepEqual(b, a);
   assert.deepEqual(c, a);
 });

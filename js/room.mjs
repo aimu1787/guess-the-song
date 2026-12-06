@@ -66,19 +66,13 @@ export function judgeGuess(guess, title, artist) {
 
 export function createRoomStore(dav, store = null) {
   const rooms = new Map();
-  // 三个缓存的归属（阶段 3 · 3c-1）：
-  //   · chorusCache / durationCache 是**状态** → 在这里建（房间活多久它活多久），
-  //     经 ctx.caches 注入给 js/room/songs.mjs；副歌那个 action 也要写它 → 只能走 ctx，不许各造一份。
+  // 缓存的归属（阶段 3 · 3c-1）：
+  //   · durationCache 是**状态** → 在这里建（房间活多久它活多久），
+  //     经 ctx.caches 注入给 js/room/songs.mjs；只能走 ctx，不许各造一份。
   //   · knownShort 是读 durationCache 的谓词（**不是状态**）→ 跟着选歌族住在 js/room/songs.mjs。
-  const caches = { chorusCache: new Map(), durationCache: new Map() };
-  // 副歌起点缓存：曲库相对路径 → 副歌起点（秒）。
-  // 同一首歌第二次出现（甚至换一局再遇到）时直接复用，不用重算、也不会从 0000 开始播。
-  // 上次跑的时候算出来的副歌起点：从库里读回来（读失败就当空表）
-  if (store) {
-    try {
-      for (const [rel, at] of store.chorusAll()) caches.chorusCache.set(rel, at);
-    } catch { /* 库坏了也别影响开服 */ }
-  }
+  // 副歌起点缓存（chorusCache）已删（ADR-0044）：副歌起点只由服务端分析整首得出
+  // （?info=1 的 chorusAt），客户端不再上报 ⇒ 没有「谁先算出来共享给全房间」这回事。
+  const caches = { durationCache: new Map() };
   // 曲库相对路径 → 歌长（秒）。抽歌时读出来了就记住：
   //   · 被判定太短、退回曲库的那一首，下次抽到不用再读一遍（I/O 有界，见 js/room/songs.mjs 的 MAX_PICK_TRIES）；
   //   · 副歌里的 prepareNextSong 是同步函数，只能靠这份缓存提前避开已知的短歌（那里不能 await）。
@@ -113,7 +107,7 @@ export function createRoomStore(dav, store = null) {
     songKeyFor,                // 稳定的曲库缓存键（js/room/store.mjs 的 createSongKeys）
     durationFor,               // 纯 helper（js/room/state.mjs）
     clock,                     // 纯 helper（js/room/state.mjs）
-    caches,                    // { chorusCache, durationCache }：选歌侧的状态
+    caches,                    // { durationCache }：选歌侧的状态
     songs: null,               // createSongs(ctx) 的返回值（下面装配）
     flow: null,                // 3c-2 装配 js/room/flow.mjs 时覆盖
     game: null,                // 3c-2 装配 js/room/game.mjs 时覆盖

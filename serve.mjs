@@ -14,7 +14,7 @@ import { createRoomStore } from './js/room.mjs';
 import { openStore } from './js/store.mjs';
 import { loadDotEnv, readConfig } from './server/env.mjs';
 import { createSessionStore, sendSessionExpired } from './server/dav-session.mjs';
-import { warmInfo } from './server/clip.mjs';
+import { assertFfmpeg, warmInfo } from './server/clip.mjs';
 // 服务端自己拿歌长（ADR-0010）：info 缓存命中就是精确值，否则 ffprobe 远程探一下（估计值）。
 import { songDurationFor } from './server/duration.mjs';
 // DAV 客户端助手（4c 搬出）：会话探活与曲库读文件要用；转发面在 server/dav-proxy.mjs 里
@@ -30,6 +30,15 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 // 顺序不能颠倒：loadDotEnv 先把 .env 里的值写进 process.env，readConfig 再读。
 loadDotEnv(root);
 const { port, host, davEnv: DAV_ENV, davEnvOn: DAV_ENV_ON, dbPath: DB_PATH, ffprobePath: FFPROBE_PATH } = readConfig();
+
+// ffmpeg 是硬依赖（ADR-0044）：切片音频、info（歌长与副歌起点）都要它。
+// 没有它 ⇒ 服务**起不来**，而不是「起得来但放整首」那种半残状态（探一次就够；探不到就 exit 1）。
+try {
+  assertFfmpeg();
+} catch (e) {
+  console.error(`[启动失败] ${e?.message || e}`);
+  process.exit(1);
+}
 
 // 整个服务不能因为一次网络抖动就挂掉：把没接住的异常记下来继续跑
 // （以前从 iTunes 下载封面时连接被掐，undici 往响应流上抛 'error' 事件，

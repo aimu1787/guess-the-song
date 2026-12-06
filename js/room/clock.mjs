@@ -40,6 +40,12 @@ export function createClock(ctx) {
       room.nextSongMetaDirty = false;
       changed = true;
     }
+    // 后台等到了**这一首**的精确歌长（ADR-0044）：数字改对了、起点也定好了 ⇒ 认一下 ⇒ 落盘 + 推快照。
+    // （落盘点不许新增 ⇒ 同样借时钟这一拍。）
+    if (room.songMetaDirty) {
+      room.songMetaDirty = false;
+      changed = true;
+    }
     // 表态窗口到点（ADR-0035）：没表态的人自动离开房间，房间复位回大厅等人重新准备。
     // 放在分支链前面：复位把相位改回 lobby，后面的分支就都不会命中了。
     if (room.rematchDeadline && now >= room.rematchDeadline) {

@@ -26,26 +26,25 @@ const settle = () => new Promise((r) => setTimeout(r, 30));   // 让那一下预
 // 跑一局：一段 → 切到下一段，把发生的事都记下来。
 //   clipFails：预取那一段取不到（模拟弱网 / 这一段切不出来）
 //   nextStartAt：服务端发下来的「下一段起点」；null = 没有下一段（中途进房，没机会预取）
-//   serverCanClip：服务端能不能切片（false = 没装 ffmpeg，info 会说 clip: false）
-//   wholeProxied：服务端**说**能切，却把整首代理给片段地址（切了但没切出来）
-async function run({ clipFails = false, nextStartAt = 155, serverCanClip = true, wholeProxied = false } = {}) {
-  const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], wholeKept: [], starts: [], ends: [] };
+//   wholeProxied：服务端把**整首**代理给片段地址（切了但没切出来）—— ADR-0044 之后没有整首可退
+async function run({ clipFails = false, nextStartAt = 155, wholeProxied = false } = {}) {
+  const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], starts: [], ends: [] };
 
   globalThis.fetch = async (url, opts) => {
     const u = String(url);
     log.fetches.push(u);
     log.starts.push({ url: u, at: Date.now() });
     if (u.includes('&info=1')) {
-      // 问切片信息：这一首能切片（clip: true），有多长，副歌在哪儿
-      return { ok: true, json: async () => ({ clip: serverCanClip, total: 200, chorusAt: 100 }) };
+      // 问切片信息：这一首有多长、副歌在哪儿（ADR-0044：服务端硬依赖 ffmpeg ⇒ 只有这两种数）
+      return { ok: true, json: async () => ({ total: 200, chorusAt: 100 }) };
     }
     // 「预取失败」只让**预取**那一下失败（预取带 `x-gts-prefetch` 头）：装载那一段是另一条路
-    //（真实浏览器里装载失败 ⇒ 播放器 reject ⇒ 回落整首，那是「降级二」，不是「预取失败」）。
+    //（真实浏览器里装载失败 ⇒ 这一轮不出声，没有整首可退）。
     const isPrefetch = !!(opts && opts.headers && opts.headers['x-gts-prefetch']);
     if (clipFails && isPrefetch) return { ok: false, status: 502, arrayBuffer: async () => new ArrayBuffer(0) };
-    // 降级服务器：任何片段地址都代理整首过来（几 MB ⇒ 按字节数能认出「这不是一段」）
+    // 服务端把整首代理过来（几 MB ⇒ 按字节数能认出「这不是一段」）
     // content-type 原样透传（曲库里不一定都是 mp3 ⇒ 贴错了浏览器解不出声）
-    if (wholeProxied || !serverCanClip) {
+    if (wholeProxied) {
       return {
         ok: true,
         headers: { get: (k) => (k === 'content-type' ? 'audio/flac' : null) },
@@ -74,12 +73,6 @@ async function run({ clipFails = false, nextStartAt = 155, serverCanClip = true,
       return true;
     },
     hasClipBytes: (url) => log.kept.some((k) => k.url === url),
-    // 降级服务器：整首的字节交给播放器（播放器从内存里放 ⇒ 整首不用下两遍）
-    rememberWholeBytes: (url, bytes, type) => {
-      // 真播放器按地址存（Map）⇒ 同一个地址再交一次，还是那一份
-      if (!log.wholeKept.some((k) => k.url === url)) log.wholeKept.push({ url, bytes, type });
-      return true;
-    },
   };
 
   const rt = createSongRuntime({
@@ -128,7 +121,7 @@ async function runStarting({ startAt = 200, songDuration = 200, thenStartAt = nu
     const u = String(url);
     log.fetches.push(u);
     if (u.includes('&info=1')) {
-      return { ok: true, json: async () => ({ clip: true, total: 200, chorusAt: 100 }) };
+      return { ok: true, json: async () => ({ total: 200, chorusAt: 100 }) };
     }
     return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) };
   };
@@ -204,7 +197,7 @@ async function runLocalSwitch({ switchIn = 100 } = {}) {
     const u = String(url);
     log.fetches.push(u);
     if (u.includes('&info=1')) {
-      return { ok: true, json: async () => ({ clip: true, total: 200, chorusAt: 100 }) };
+      return { ok: true, json: async () => ({ total: 200, chorusAt: 100 }) };
     }
     return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) };
   };
@@ -266,15 +259,14 @@ async function runLocalSwitch({ switchIn = 100 } = {}) {
 // 客户端趁还在副歌里把下一首的片段取回来，换歌那一刻直接出声。
 //   ready：nextSongAt 非 0（这一首的人都点了「进入下一首」）还是 0（还没人点）
 //   snapshots：喂几份快照（同一首的快照每 400ms 来一份）
-//   serverCanClip：服务端能不能切片（false ⇒ 问回来的 plan.clip 是 false ⇒ 这一首切不了）
-async function runChorus({ ready = true, snapshots = 1, serverCanClip = true, burst = false } = {}) {
+async function runChorus({ ready = true, snapshots = 1, burst = false } = {}) {
   const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], api: [] };
 
   globalThis.fetch = async (url) => {
     const u = String(url);
     log.fetches.push(u);
     if (u.includes('&info=1')) {
-      return { ok: true, json: async () => ({ clip: serverCanClip, total: 200, chorusAt: 100 }) };
+      return { ok: true, json: async () => ({ total: 200, chorusAt: 100 }) };
     }
     return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) };
   };
@@ -394,41 +386,18 @@ describe('GTS-5 · 客户端预取下一段 / 到点没取到就跳过', () => {
     );
   });
 
-  test('降级服务器（没装 ffmpeg）：整首代理过来了 ⇒ 改放整首，整首只下一次', async () => {
-    const log = await run({ serverCanClip: false });
-
-    // 装的是整首，不是「从起点开始的那一段」
-    assert.ok(
-      log.songs.length > 0 && log.songs.every((s) => s.whole),
-      `切不了就该改放整首，实际装过：${JSON.stringify(log.songs)}`,
-    );
-    // 整首只下一次：片段地址只被取过一次（拿回来的是整首），预取不再另取
-    const clipFetches = log.fetches.filter((u) => u.includes('t='));
-    assert.equal(clipFetches.length, 1, `整首只该下一次，实际：${JSON.stringify(log.fetches)}`);
-    // 那份整首交给播放器（它从内存里放 ⇒ 不用再下一遍）
-    assert.equal(log.wholeKept.length, 1, `整首的字节该交给播放器一次，实际 ${log.wholeKept.length} 次`);
-    // 整首的字节不许留在「片段」那堆里（留着会喂错位置）
-    assert.equal(log.kept.length, 0, '整首不许当成片段留在手里');
-  });
-
-  test('服务端说能切、却把整首代理过来了 ⇒ 认出来改放整首，整首不用下两遍', async () => {
+  test('服务端把整首代理过来了：认出来不是一段 ⇒ 不装、不出声（ADR-0044：没有整首可退）', async () => {
     const log = await run({ wholeProxied: true });
 
-    // 认出来了：装的是整首，不是「从起点开始的那一段」
-    assert.ok(
-      log.songs.length > 0 && log.songs.every((s) => s.whole),
-      `认出整首就该改放整首，实际装过：${JSON.stringify(log.songs)}`,
-    );
-    // 整首的字节不许留在手里（留着会喂错位置）
+    // 认出整首 = 认出「这不是一段」⇒ 这一轮装不上（没有整首可退）
+    assert.deepEqual(log.songs, [], `认出来就不该装东西，实际装过：${JSON.stringify(log.songs)}`);
+    // 整首的字节也不许留在「片段」那堆里（留着会喂错位置）
     assert.equal(log.kept.length, 0, '整首不许当成片段留在手里');
-    // 但整首的字节要交给播放器（它从内存里放整首 ⇒ 整首不用下两遍）
-    assert.equal(log.wholeKept.length, 1, `整首的字节该交给播放器一次，实际 ${log.wholeKept.length} 次`);
+    // 而且它当成了「这一段取不到」⇒ 不报「加载好」（谎报了服务端就换过去，而这一页是哑的）
     assert.ok(
-      log.wholeKept[0].url && !log.wholeKept[0].url.includes('t='),
-      `交过去的该是整首地址（不带 t/d），实际：${log.wholeKept[0].url}`,
+      !log.status.some((t) => t.includes('加载好')),
+      `取不到就不该说加载好，实际：${JSON.stringify(log.status)}`,
     );
-    // content-type 也要原样交过去（贴成 audio/mpeg ⇒ 非 mp3 的曲库浏览器解不出声）
-    assert.equal(log.wholeKept[0].type, 'audio/flac', '整首的 content-type 要原样交给播放器');
   });
 
   test('ADR-0003：预取到的字节留在播放器手里（换段时不必再回源）', async () => {
@@ -509,16 +478,18 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
     );
   });
 
-  test('副歌阶段：顺手把下一首的信息问出来、歌长报给服务端（服务端据此定起点）', async () => {
+  test('副歌阶段：顺手把下一首的信息问出来（ADR-0044：客户端不再报歌长）', async () => {
     const { log } = await runChorus();
 
     assert.ok(
       log.fetches.some((u) => u.includes('song=s2') && u.includes('info=1')),
-      `该问下一首的信息（拿它的歌长），实际取过：${JSON.stringify(log.fetches)}`,
+      `该问下一首的信息（拿它的副歌起点），实际取过：${JSON.stringify(log.fetches)}`,
     );
-    assert.ok(
-      log.api.some((c) => c.path.includes('/duration') && c.body && c.body.song === 's2'),
-      `该把下一首的歌长报给服务端（它靠这个定下一首的段起点），实际：${JSON.stringify(log.api)}`,
+    // 歌长改由服务端自己等精确值（js/room/songs.mjs 的 planNextSongSegments）
+    assert.deepEqual(
+      log.api.filter((c) => c.path.includes('/duration')),
+      [],
+      `客户端不该再报歌长，实际：${JSON.stringify(log.api)}`,
     );
   });
 
@@ -567,22 +538,22 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
       !log.fetches.some((u) => u.includes('song=s3') && u.includes('d=46')),
       `第 1 段还没定，链条不该往后走，实际取过：${JSON.stringify(log.fetches)}`,
     );
-    // 歌长照报 ⇒ 服务端据此定起点 ⇒ 下一份快照就能开跑
-    assert.ok(
-      log.api.some((c) => c.path.includes('/duration') && c.body && c.body.song === 's3'),
-      `歌长照报（它就是让服务端定起点的那个数），实际：${JSON.stringify(log.api)}`,
+    // 客户端不报歌长（ADR-0044）⇒ 服务端自己等精确值，起点由它定
+    assert.deepEqual(
+      log.api.filter((c) => c.path.includes('/duration')),
+      [],
+      `客户端不该报歌长，实际：${JSON.stringify(log.api)}`,
     );
   });
 });
 
 // 一个猜歌相位的运行时：只看「这一页做了什么」。
-//   clip：问回来的 plan.clip（false = 服务端切不了这一首）
 //   loadFails：这一首装不上（播放器 reject）—— 用来验「预载失败也不许短路」
-function mkGuessRt(log, { clip = true, loadFails = false } = {}) {
+function mkGuessRt(log, { loadFails = false } = {}) {
   globalThis.fetch = async (url) => {
     const u = String(url);
     log.fetches.push(u);
-    if (u.includes('&info=1')) return { ok: true, json: async () => ({ clip, total: 200, chorusAt: 100 }) };
+    if (u.includes('&info=1')) return { ok: true, json: async () => ({ total: 200, chorusAt: 100 }) };
     return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) };
   };
   const player = {
@@ -594,7 +565,6 @@ function mkGuessRt(log, { clip = true, loadFails = false } = {}) {
     stopPlayback() {},
     rememberClipBytes: (url, bytes) => { log.kept.push({ url, bytes }); return true; },
     hasClipBytes: (url) => log.kept.some((k) => k.url === url),
-    rememberWholeBytes: () => true,
   };
   return createSongRuntime({
     mode: 'solo',
@@ -709,9 +679,10 @@ describe('ADR-0039 · 下一首的资源流水线（揭底就跑）', () => {
 
   test('「没取到」不许当成「取到了」（取不到的那块不报「加载好」）', async () => {
     const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], api: [] };
-    const rt = mkGuessRt(log, { clip: false });   // 服务端切不了这一首
+    const rt = mkGuessRt(log, { loadFails: true });   // 这一段装不上（播放器 reject）
     rt.syncPlayback(guessSnap(), null);
     await settle();
+    rt.roomAudio.reset();     // 别让「过一会儿再试一次」的定时器把测试拖住
 
     // 切不了 ⇒ 这一块取不到 ⇒ 不许报「加载好」（服务端换歌的门就靠这个信号）
     const loaded = log.api.filter((c) => c.path.includes('/loaded'));
@@ -804,14 +775,15 @@ describe('ADR-0006 · 迟到的旧快照 / 起点没定不取字节', () => {
       !log.fetches.some((u) => u.includes('t=0&d=1')),
       `也不该取 1 秒长的占位片段，实际取过：${JSON.stringify(log.fetches)}`,
     );
-    // 但要问一次切片信息（拿歌长）并报上去 —— 服务端靠它定起点
+    // 但要问一次切片信息（拿副歌起点）—— 歌长改由服务端自己等（ADR-0044）
     assert.ok(
       log.fetches.some((u) => u.includes('info=1')),
-      '该问一次切片信息（拿歌长）',
+      '该问一次切片信息（拿副歌起点）',
     );
-    assert.ok(
-      log.api.some((c) => c.path.includes('/duration')),
-      '该把歌长报给服务端（它靠这个定起点）',
+    assert.deepEqual(
+      log.api.filter((c) => c.path.includes('/duration')),
+      [],
+      `客户端不该报歌长，实际：${JSON.stringify(log.api)}`,
     );
   });
 
@@ -829,25 +801,22 @@ describe('ADR-0006 · 迟到的旧快照 / 起点没定不取字节', () => {
   });
 });
 
-// ADR-0036（歌长揭底后就报）+ ADR-0040（副歌起点不报）：
-// 下一首的「排期」里**只剩歌长** —— 服务端靠它定下一首的段起点。
-describe('ADR-0036 + ADR-0040 · 下一首的排期：歌长揭底后报，副歌起点不报', () => {
-  test('下一首的歌长：同一首只报一次（快照每 400ms 来一份也不重发）', async () => {
+// ADR-0036（下一首的段起点）+ ADR-0040（副歌起点不报）+ ADR-0044（歌长也不报）：
+// 下一首的「排期」客户端一件都不报 —— 服务端自己等歌长、自己算副歌起点。
+describe('ADR-0036 + ADR-0040 + ADR-0044 · 下一首的排期：客户端不报', () => {
+  test('下一首的歌长：客户端一次也不报（ADR-0044）', async () => {
     const { log } = await runChorus({ snapshots: 3 });
 
     const dur = log.api.filter((c) => c.path.endsWith('/duration'));
-    assert.equal(dur.length, 1, `下一首的歌长只该报一次，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
-    // 报的是**下一首**：带歌号（服务端按歌号存，不污染当前这一首）
-    assert.equal(dur[0].body.song, 's2');
+    assert.equal(dur.length, 0, `客户端不该报歌长，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
   });
 
-  test('两份快照挤在一起到（上一趟还没报完）：歌长也只报一次', async () => {
-    // 不等上一趟报完就来第二份快照 ⇒ 没有「报成功才记去重」这道拦 ⇒
-    // 得靠「在飞守卫」挡住（快照 400ms 一份，而报是要等一个网络往返的）
+  test('两份快照挤在一起到：也不报歌长（客户端压根没有这条上报）', async () => {
+    // 以前这里靠「在飞守卫」挡住重复上报；现在客户端不报了 ⇒ 这条路整个没了
     const { log } = await runChorus({ snapshots: 2, burst: true });
 
     const dur = log.api.filter((c) => c.path.endsWith('/duration'));
-    assert.equal(dur.length, 1, `下一首的歌长只该报一次，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
+    assert.equal(dur.length, 0, `客户端不该报歌长，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
   });
 
   test('切片模式：下一首的副歌起点不报（服务端自己算得出 —— ADR-0040）', async () => {

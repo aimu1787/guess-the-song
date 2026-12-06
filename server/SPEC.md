@@ -71,7 +71,7 @@ tags: [http, static-whitelist, dav-proxy]
 
 **「无扩展名试 `.html`」这一步**（`server/static.mjs:97-106`，BL-24「URL 形态」的前置半步，2026-11-29）：相对路径末段不含 `.`（`extname(rel) === ''`）时先试 `${rel}.html`；候选落在 `STATIC_ALLOW` 里才改用它（`file` 与 `rel` 一起改），**仍走同一条「白名单 → stat → 读文件 → 200」**，不在这一步发包；否则原样继续 → 落到白名单那一步的 404。因此 `/solo` 与 `/solo.html` 逐字同体、`/index` ≡ `/index.html`、`/team` ≡ `/team.html`；`/js/player`、`/css/app`、`/nosuch` 仍 404（候选不在白名单或文件不存在），`/%2e%2e%2fSPEC.md` 仍 403（**403 守卫早于这一步**，穿越口径不变）。这一步**只扩「可达 URL 形态」，`STATIC_ALLOW` 的内容一个字未改**（`team.html` → `bid.html` 的改名仍归 BL-24，须先由 architect 棒改契约）。
 
-**房间音频的切片参数**（`GET|HEAD /api/room/<8hex>/audio?song=<songId>`）：可选 query 参数 `info=1` / `t` / `d` 的形状与三态响应见本文件「## 切片音频端点（/audio 的 info 与 t/d）」的「端点」一节（端点形状表、400 判定顺序与 502 文案都在那一节）。实现全在 `server/clip.mjs`（`parseClipParams` / `serveInfo` / `serveClip`），接线点**只有一处**：`server/rooms-http.mjs` 在 audioM 命中后、`proxyDav` 之前分流；不带这三个参数的请求**逐字**走原来的 `proxyDav`（行为与没做切片时完全一致）。没有 ffmpeg 时 `?info=1` 报「不可切片」、`?t=&d=` 不接管、落回整首。
+**房间音频的切片参数**（`GET|HEAD /api/room/<8hex>/audio?song=<songId>`）：可选 query 参数 `info=1` / `t` / `d` 的形状与三态响应见本文件「## 切片音频端点（/audio 的 info 与 t/d）」的「端点」一节（端点形状表、400 判定顺序与 502 文案都在那一节）。实现全在 `server/clip.mjs`（`parseClipParams` / `serveInfo` / `serveClip`），接线点**只有一处**：`server/rooms-http.mjs` 在 audioM 命中后、`proxyDav` 之前分流；不带这三个参数的请求**逐字**走原来的 `proxyDav`（行为与没做切片时完全一致）。**ffmpeg 是硬依赖**（ADR-0044）：服务启动时探一次，探不到就起不来 —— 没有「没装 ffmpeg 就放整首」那条降级路。
 
 ## 不变量
 
@@ -93,7 +93,7 @@ tags: [http, static-whitelist, dav-proxy]
 - **重试与退避**：上游 TLS 握手可能被间歇性掐断（`Client network socket disconnected before secure TLS connection was established`，几十秒后自愈，curl 也会失败）—— 代理退避重试、页面提示重试，属于外部环境问题。`serve.mjs` 的 `/dav` 代理曾因上游连接被掐断（`UND_ERR_SOCKET`）触发未捕获的流错误把整个服务挂掉；现在流与响应都挂 error 监听，掐断只让那一个请求失败。
 - **自签证书的 NAS**：`DAV_INSECURE=1` 跳过 WebDAV 上游证书校验（家用 NAS 用 IP / 名字访问时必需）；默认不开。
 - **网络请求都要有超时**（`AbortSignal.timeout`）：读文件头 20s、列目录 20s、取封面 20s、写回封面 60s、建会话 60s。NAS 卡住时宁可报错重试，也不要页面一直转。
-- **WebDAV 上游请求：单次 5 秒、重试 3 次**（`server/dav-proxy.mjs` 的 `fetchUpstream()` / `fetchRetry()`）：曲库在局域网里，等一个响应头不该超过 5 秒 ⇒ 单次 5 秒、总共 3 次（最坏约 17 秒，含退避）。**5 秒只掐「等响应头」**：头到了之后音频可以慢慢流（掐在半路最难受）。原来的 25 秒 × 6 次（最坏两分半）太长 —— 曲库抽不出歌时，页面要空转两分半才报错。**一个例外**：切片分析要把**整首**读进来才切（`server/clip.mjs` 的 `davRead(sess, rel, '', 20000)`）⇒ 那一条放宽到 20 秒（跟上面「读文件头 20s」一个口径）—— NAS 慢一点就掐掉的话，切片直接失败、客户端退回「整首播放」那条路（没有片段可取）。
+- **WebDAV 上游请求：单次 5 秒、重试 3 次**（`server/dav-proxy.mjs` 的 `fetchUpstream()` / `fetchRetry()`）：曲库在局域网里，等一个响应头不该超过 5 秒 ⇒ 单次 5 秒、总共 3 次（最坏约 17 秒，含退避）。**5 秒只掐「等响应头」**：头到了之后音频可以慢慢流（掐在半路最难受）。原来的 25 秒 × 6 次（最坏两分半）太长 —— 曲库抽不出歌时，页面要空转两分半才报错。**一个例外**：切片分析要把**整首**读进来才切（`server/clip.mjs` 的 `davRead(sess, rel, '', 20000)`）⇒ 那一条放宽到 20 秒（跟上面「读文件头 20s」一个口径）—— NAS 慢一点就掐掉的话，切片直接失败（502）、这一段没声音：服务端不再有「放整首」那条降级路（ADR-0044）。
 - **曲库扫描**：`PROPFIND` 递归列目录（`Depth: 1` 逐层下钻，并发 4），只收目录不逐首拉元数据；配好之后跑一遍**整库刮削**（并发 4，逐首 `Range: bytes=0-262143` 拉文件头），刮完才开放播放。
 - **缓存口径**：音频 / 封面 `cache-control: private, max-age=86400`（同一个文件浏览器要拿不止一次：媒体流一次、算副歌起点再一次 ⇒ 第二次本地命中，不再从 NAS 重下一遍）；**`.json` 侧车 `no-store`** —— 侧车是**会变的元数据**（主人随时能在纠错列表里改它），缓存一天就等于一天都看不到新值，页面看着像「纠错没生效」（ADR-0022）。客户端 `dav.fetchMeta()` 也跟着发 `cache: 'no-store'`（两边都不留旧副本）。
 
@@ -129,13 +129,13 @@ tags: [http, static-whitelist, dav-proxy]
 - **`POST /api/corrections/ignore`**（body `{rel}`，要 `x-dav-sid`）：路径不安全 ⇒ 400 `路径不对`；不在列表里 ⇒ 404 `这条纠错不在列表里`。成功 ⇒ 把这行 `status` 置成 `ignored`（**作废这条报告**）⇒ `200 {ok:true, row}`。**不改侧车、不动 `applied_at`**：没改过值就不算「纠过」⇒ 这首歌照样能被重新刮削。
 - **曲库键 = 曲库根地址的路径部分**（如 `/music/`），**不含主机名**：同一个曲库可能有两种写法（`.env` 里写 nas、页面上填 IP），含主机名会把报告分成两份，谁也看不见谁（ADR-0022）。
 - **闸门**：读列表 / 读处理表单要 DAV 会话（只有曲库主人看得到别人报的东西）；提交报告凭房间身份（在线）或 DAV 会话（单机）。
-- **这不是房间动作**：房间状态、快照、落盘、SSE 一个字都不动；`22` 个 `msg.action` 的字面值集合不变。
+- **这不是房间动作**：房间状态、快照、落盘、SSE 一个字都不动；`msg.action` 的字面值集合不变（ADR-0044 之后是 20 个）。
 
 ## 服务端自己拿歌长（`server/duration.mjs`）
 
 **为什么**：起点只有服务端能定（`docs/adr/0001-server-decides-next-segment-start.md`），而服务端要定起点就得知道这一首有多长。以前这个数是**客户端报上来的**（`?info=1` 的答案要等整首下载 + 整首解码）⇒ 开场倒计时（3 秒）里客户端什么也取不到（`docs/adr/0010-server-knows-song-length-and-fetch-chorus-after-next.md`）。现在服务端在抽到歌的那一刻就自己拿到歌长 ⇒ 倒计时里的第一份快照就带起点 ⇒ 客户端在倒计时里就能取第一段。
 
-- **来源有优先级**：`songDurationFor(ffprobePath, sess, rel)` ⇒ ① **info 缓存**（`server/clip.mjs` 的 `cachedTotalFor(rel)`：整首解码算出来的总长，**精确**）→ ② **ffprobe 远程探测**（`probeRemoteDuration()`，**估计值**）→ ③ 都没有 ⇒ `0`（当「不知道」，走客户端上报那条老路）。
+- **来源有优先级**：`songDurationFor(ffprobePath, sess, rel)` ⇒ ① **info 缓存**（`server/clip.mjs` 的 `cachedTotalFor(rel)`：整首解码算出来的总长，**精确**）→ ② **ffprobe 远程探测**（`probeRemoteDuration()`，**估计值**）→ ③ 都没有 ⇒ `0`（当「不知道」）。**「不知道」由服务端自己在后台等**（`js/room/songs.mjs` 的 `planCurrentSongLength` / `planNextSongSegments`：每 2 秒一轮、最多 30 轮，等 info 缓存热起来再读一次就是精确值）⇒ **客户端不再上报歌长**（ADR-0044）。
 - **ffprobe 远程探测**：`spawn(ffprobePath, ['-v','error','-show_entries','format=duration','-of','default=nw=1:nk=1', …, url])`，URL = `sess.base + encodeRel(rel)`（走 WebDAV 的那个会话，凭据用 `-headers "Authorization: Basic …"` 带上去；有用户名才带这个头）。**只读文件头，不读整首** —— 实测 0.19 秒返回。**超时 2 秒** ⇒ 掐掉、返回 0（不拖住开局）；ffprobe 不存在（`spawn` 报 `ENOENT`）⇒ 返回 0，不抛。**自签证书的 NAS 不用额外开关**（ffprobe 的 `-tls_verify` 默认就是关的；WebDAV 代理那边的 `DAV_INSECURE` 是另一回事）。
 - **探测值只是估计值**：VBR 没有 Xing 头的 mp3 算不准（实测 163 秒 vs 真歌 180 秒，**偏小 9%**）⇒ 返回值带 `estimated: true`，房间侧记 `room.songDurationEstimated`。**估计值不进 `durationCache`**、**不参与「太短」过滤**、**被客户端纠正时只改数字不换段**（`js/room/SPEC.md` 的动作语义）。
 - **ffprobe 路径**：`FFPROBE_PATH` 环境变量优先；不设时由 `FFMPEG_PATH` 推（同目录的 `ffprobe`；`FFMPEG_PATH` 不以 `ffmpeg` 结尾就退回 PATH 里的 `ffprobe`）。
@@ -180,7 +180,7 @@ tags: [http, static-whitelist, dav-proxy]
 
 ## 切片音频端点（/audio 的 info 与 t/d）
 
-（切片音频的服务端侧契约，2026-11-30 锁定、2026-12-01 收口订正。**这一组契约跨两份文件**：本文件覆盖服务端侧子集（「端点」/「缓存」/「降级三态」/「非目标（服务端侧：第 4–9 条）」/「与任务书 / 参考实现的实测偏差（服务端侧：第 1 / 2 / 4 / 6 条）」），客户端侧子集（「问题与验收判据」/「播放器接口」/「非目标（客户端侧：第 1–3 条）」）在 `js/room-page/SPEC.md`「## 片段模式（客户端义务）」。验收判据 G1–G6 的主述在 `js/room-page/SPEC.md` 的「问题与验收判据」，其中 G4 降级三态与 G6 单机页不退化的服务端口径见本文件「降级三态」与「非目标（服务端侧：第 4–9 条）」第 4 条。裁决与理由收在架构 SPEC 的切片音频裁决节里，本仓未收录架构 SPEC。本组各节 `路径:行号` 实测于 `436417b` 树，收口订正补进来的锚点（「端点」一节的 400 判定顺序、「缓存」一节的缓存键与 `.part` 清理）实测于 `4abf979` 树。）
+（切片音频的服务端侧契约，2026-11-30 锁定、2026-12-01 收口订正。**这一组契约跨两份文件**：本文件覆盖服务端侧子集（「端点」/「缓存」/「ffmpeg 是硬依赖」/「非目标（服务端侧：第 4–9 条）」/「与任务书 / 参考实现的实测偏差（服务端侧：第 1 / 2 / 4 / 6 条）」），客户端侧子集（「问题与验收判据」/「播放器接口」/「非目标（客户端侧：第 1–3 条）」）在 `js/room-page/SPEC.md`「## 片段模式（客户端义务）」。验收判据 G1–G6 的主述在 `js/room-page/SPEC.md` 的「问题与验收判据」，其中 G4 与 G6 单机页不退化的服务端口径见本文件「ffmpeg 是硬依赖」与「非目标（服务端侧：第 4–9 条）」第 4 条。裁决与理由收在架构 SPEC 的切片音频裁决节里，本仓未收录架构 SPEC。本组各节 `路径:行号` 实测于 `436417b` 树，收口订正补进来的锚点（「端点」一节的 400 判定顺序、「缓存」一节的缓存键与 `.part` 清理）实测于 `4abf979` 树。）
 
 ### 端点（唯一形状，拍板 P1）
 
@@ -201,9 +201,9 @@ tags: [http, static-whitelist, dav-proxy]
 - **负数判在取整之前**：`t = -0.4` 是 400（`negative`），不是取整成 0 就放行 —— 判据是「给的是不是负数」，不是「取整后是不是负数」。
 - **夹取只作用于「合法正数但超过上限」**：`ti = Math.round(t)`、`di = Math.min(CLIP_MAX_SEC, Math.max(1, Math.round(d)))`。所以 `d = 0` **不是** 400 而是夹到 1（`Math.max(1, …)`），`d > CLIP_MAX_SEC` 夹到 `CLIP_MAX_SEC`；`t` 不夹取（只受下面那条跨度上限约束）。
 - **越界判的是跨度，不是起点**：`ti + di > CLIP_MAX_T_SEC` ⇒ `CLIP_MAX_T_SEC` 是「起点 + 时长」的上限，不是「起点」的上限：`t` 自己是合法秒数、但 `t + d` 把跨度顶出去，照样 400。
-- `?info=1` 只有三种体：ffmpeg 不可用 → `{"clip":false,"total":null,"chorusAt":null}`（200，页面据此走整首路径）；可用但分析不出（超时 / 不是音频）→ `{"clip":true,"total":null,"chorusAt":null}`（200 + 一行 `console.warn`；**不是** 502 —— 这是这首文件的性质，不是服务能力缺失）；歌太短（总长 < `CHORUS_LEN`）→ `{"clip":true,"total":<秒>,"chorusAt":null}`。
+- `?info=1` 只有两种体（ADR-0044：**没有「服务能力缺失」这一态** —— ffmpeg 是硬依赖，服务起不来 ⇒ 不存在「这一首切不了」这件事）：分析不出（超时 / 不是音频）→ `{"total":null,"chorusAt":null}`（200 + 一行 `console.warn`；**不是** 502 —— 这是这首文件的性质，不是服务能力缺失）；歌太短（总长 < `CHORUS_LEN`）→ `{"total":<秒>,"chorusAt":null}`。**体里没有 `clip` 字段** —— 客户端不再学「服务端能不能切」。
 - `total` = 整首秒数（`Math.round`），`chorusAt` 与 `js/chorus-core.js` 同一函数同一组常量 ⇒ 服务端与浏览器口径逐字一致（「与任务书 / 参考实现的实测偏差」第 2 条的偏差就此消掉）。
-- 实现落点：**新模块 `server/clip.mjs`**，导出 `usable()` / `serveInfo(req, res, {rel})` / `serveClip(req, res, {rel, t, d})` / `clipConfig()`；由 `server/rooms-http.mjs` 在 `:26` 的 `audioM` 命中后、`:43` 的 `proxyDav` 之前分流（**唯一**接线点；`server/router.mjs` 与 `server/dav-proxy.mjs` 都不改）。
+- 实现落点：**新模块 `server/clip.mjs`**，导出 `assertFfmpeg()` / `serveInfo(req, res, {rel})` / `serveClip(req, res, {rel, t, d})` / `clipConfig()`；由 `server/rooms-http.mjs` 在 `:26` 的 `audioM` 命中后、`:43` 的 `proxyDav` 之前分流（**唯一**接线点；`server/router.mjs` 与 `server/dav-proxy.mjs` 都不改）。
 - `server/clip.mjs` 顶部 `import { CHORUS_LEN } from '../js/chorus-core.js'` 并断言 `CLIP_MAX_SEC >= CHORUS_LEN`（≤ 46 与 45 的关系必须有断言，不许靠注释）。
 
 ### 缓存（目录 / 命名 / 上限与淘汰，拍板 P2 P3）
@@ -220,18 +220,20 @@ tags: [http, static-whitelist, dav-proxy]
 - **切片怎么切（ADR-0042）**：**输入侧 seek** —— ffmpeg 的参数顺序锁在 `server/clip.mjs` 的 `clipFfmpegArgs()`（导出给测试）：`-ss <t>` 在 `-i <文件>` **前面** ⇒ 直接跳到 t 附近解，只解一个关键帧间隔。老口径（`-i pipe:0 -ss <t> -t <d>`）对着管子没法 seek ⇒ ffmpeg 得从 0 秒一路解到 t ⇒ 一首歌切三段加一段副歌要解 450 多秒音频 ⇒ CPU 被吃满 ⇒ Node 的事件循环排不出队 ⇒ 玩家点「准备」要等一两秒（线上实测 `/ready` 慢约 2 秒，客户端探针量到服务端延迟从 2214ms 线性降到 457ms）。
   - **输入侧 seek 需要一个可 seek 的输入** ⇒ 源先写成**本地临时文件**（系统临时目录，不是曲库那个网络盘），用完即删（`finally` 里 `rm`）。
   - **副歌分析（info）搬进 worker 线程**（`server/clip-analyze.mjs` + `server/clip-analyze-worker.mjs`）：PCM 换算与能量包络是纯计算 ⇒ 放 worker 里跑，主线程只等结果；**唯一一份实现**在 `analyzePcm()`，worker 只是把它挪到别的线程 ⇒ 两边结果必须一致（有测试比对）；worker 起不来时退回主线程算（慢一点，但出得来结果）。
-- **常量写一次**（其它地方只引用）：`CLIP_BPS = 128000`、`CLIP_RATE = 44100`、`CLIP_MAX_BYTES = 768000`（**`CLIP_BPS` 与 `CLIP_MAX_BYTES` 住在 `js/chorus-core.js`** —— 浏览器那边也要用：客户端靠「一段该有多少字节」认出「降级服务器代理过来的整首」⇒ 两边共用一份，别抄两遍）、`CLIP_MIN_BYTES = 2048`、`CLIP_MAX_SEC = 46`、`CLIP_MAX_T_SEC = 86400`、`CLIP_MAX_FILES = 400`、`CLIP_KEEP_FILES = 300`、`CLIP_V = 3`、`INFO_V = 1`、`ANALYZE_TIMEOUT_MS = 180000`、`SWEEP_EVERY = 40`、`PART_TTL_MS = 3600000`。`CLIP_V = 3` 的依据（两次 bump 叠在一起）：① 加 `-vn` 砍内嵌封面（源 mp3 里的 attached-pic 会被 `-f mp3` **重编码成 PNG** 写进 ID3v2 APIC 帧）⇒ 输出字节变了而「有没有封面」键里表达不了，只能靠这个手工 bump 位作废旧切片；② **切片改走输入侧 seek**（ADR-0042）⇒ 编码器起始填充变了、字节与老口径逐位不同 ⇒ 同样只能靠这个 bump 位作废旧切片。改 `ANALYZE_RATE`（副歌分析的采样率）也要抬 `INFO_V`：`infoKey` 里不含它 ⇒ 旧 info 的 `chorusAt` 会按老采样率一直喂错（只影响副歌起点精度，不影响字节）。`CLIP_MAX_SEC` 取 46 而不是 45：给「45 秒 + pre-roll 取整 + mp3 帧对齐」留 1 秒；46 ≥ 45 由上面的断言锁住。`CLIP_MIN_BYTES` 是**字节下限**（S8 收口补，`2a7a7bc`）：`d` 最小为 1 秒、`CLIP_BPS` 128 kbps ⇒ 最坏合法片段 ≈ 16 KB，与 ffmpeg 对越界 `-ss` 吐出的 45 字节空容器差两个数量级；判据 `buf.length < CLIP_MIN_BYTES` ⇒ 按 502 处理（不许空 200）；改 `CLIP_BPS` 或放宽 `d` 下限时必须连带复核（改码率本来就要 bump `CLIP_V`）。
+- **常量写一次**（其它地方只引用）：`CLIP_BPS = 128000`、`CLIP_RATE = 44100`、`CLIP_MAX_BYTES = 768000`（**`CLIP_BPS` 与 `CLIP_MAX_BYTES` 住在 `js/chorus-core.js`** —— 浏览器那边也要用：客户端靠「一段该有多少字节」认出「这不是一段」（别把畸形响应当片段放出去）⇒ 两边共用一份，别抄两遍）、`CLIP_MIN_BYTES = 2048`、`CLIP_MAX_SEC = 46`、`CLIP_MAX_T_SEC = 86400`、`CLIP_MAX_FILES = 400`、`CLIP_KEEP_FILES = 300`、`CLIP_V = 3`、`INFO_V = 1`、`ANALYZE_TIMEOUT_MS = 180000`、`SWEEP_EVERY = 40`、`PART_TTL_MS = 3600000`。`CLIP_V = 3` 的依据（两次 bump 叠在一起）：① 加 `-vn` 砍内嵌封面（源 mp3 里的 attached-pic 会被 `-f mp3` **重编码成 PNG** 写进 ID3v2 APIC 帧）⇒ 输出字节变了而「有没有封面」键里表达不了，只能靠这个手工 bump 位作废旧切片；② **切片改走输入侧 seek**（ADR-0042）⇒ 编码器起始填充变了、字节与老口径逐位不同 ⇒ 同样只能靠这个 bump 位作废旧切片。改 `ANALYZE_RATE`（副歌分析的采样率）也要抬 `INFO_V`：`infoKey` 里不含它 ⇒ 旧 info 的 `chorusAt` 会按老采样率一直喂错（只影响副歌起点精度，不影响字节）。`CLIP_MAX_SEC` 取 46 而不是 45：给「45 秒 + pre-roll 取整 + mp3 帧对齐」留 1 秒；46 ≥ 45 由上面的断言锁住。`CLIP_MIN_BYTES` 是**字节下限**（S8 收口补，`2a7a7bc`）：`d` 最小为 1 秒、`CLIP_BPS` 128 kbps ⇒ 最坏合法片段 ≈ 16 KB，与 ffmpeg 对越界 `-ss` 吐出的 45 字节空容器差两个数量级；判据 `buf.length < CLIP_MIN_BYTES` ⇒ 按 502 处理（不许空 200）；改 `CLIP_BPS` 或放宽 `d` 下限时必须连带复核（改码率本来就要 bump `CLIP_V`）。
 
-### 降级三态（拍板 P4）
+### ffmpeg 是硬依赖（拍板 P4；ADR-0044 改写）
 
-| 态 | 判定 | `?info=1` | `?t&d` | 页面 |
+**ffmpeg 缺失不是一种「态」，是服务起不来**：`serve.mjs` 在读配置之后探一次 ffmpeg（`server/clip.mjs` 的 `assertFfmpeg()`：`spawnSync(ffmpegPath, ['-version'])`）⇒ 探不到就打印一行中文错误并 `process.exit(1)`。**没有「没装 ffmpeg 就放整首」那条降级路**（以前有：见下面那张表的旧形状，已作废）。
+
+| 情形 | 判定 | `?info=1` | `?t&d` | 页面 |
 |---|---|---|---|---|
-| ffmpeg 不存在 | `usable()`：模块级只测一次 `spawnSync(process.env.FFMPEG \|\| 'ffmpeg', ['-version'])`，结果缓存在 `let` 里 | `200 {"clip":false,…}` | **不接管**，原样落 `proxyDav`（整首 200） | `console.info('[clip] 没找到 ffmpeg：音频按整首下载，慢网下开播会慢')`，**每页一次**；随后走今天的整首路径 |
-| 切片失败（ffmpeg 非 0 退出且 0 字节） | 生成后字节数 = 0 | 分析失败 → `{"clip":true,"total":null,…}` | `502` JSON（上文文案） | `js/room-audio.js` 既有重试（`maxTries=3` / `retryGap=2500`）原样生效 |
+| **ffmpeg 不存在** | `assertFfmpeg()` 抛错 ⇒ 进程 `exit(1)`（**启动时**，不是请求时） | — | — | 服务根本起不来 ⇒ 没有页面 |
+| 切片失败（ffmpeg 非 0 退出且字节数不足） | 生成后字节数 < `CLIP_MIN_BYTES` | 分析失败 → `{"total":null,"chorusAt":null}` | `502` JSON（上文文案） | `js/room-audio.js` 既有重试（`maxTries=3` / `retryGap=2500`）原样生效；都不成 ⇒ **这一轮不出声**（没有整首可退，ADR-0044） |
 | 上游断流（已写出字节后断） | 写流 `error` | — | `res.destroy()` | `<audio>` 触发 `error` → 既有 `onerror` 重建 DAV 会话 |
 
-- **不许用 `SKIP` 掩盖功能缺失**：`ffmpeg` 缺失必须是**硬失败**，不许 `skip`、不许 `continue-on-error`；镜像必须同提交加 `RUN apk add --no-cache ffmpeg`（`Dockerfile:11` 的 `COPY server/` 旁；`node:22-alpine` 用 `apk`）。
-- `usable()` 的探测**不许**放在请求路径上每次都跑（每请求 fork 一个 ffmpeg ＝ 首声倒退）。
+- **不许用 `SKIP` 掩盖功能缺失**：`ffmpeg` 缺失必须是**硬失败**，不许 `skip`、不许 `continue-on-error`；镜像必须同提交加 `RUN apk add --no-cache ffmpeg`（`Dockerfile:11` 的 `COPY server/` 旁；`node:22-alpine` 用 `apk`）。**硬失败落在启动那一刻**：起不来的服务比「放整首」的用户体验差得多 —— 放整首意味着每个人都在下整首歌（NAS 上更慢），而且听不出这是「切不出片段」还是「这首歌本来就这么唱」。
+- 探测**只在启动时跑一次**（不许放在请求路径上每次都跑：每请求 fork 一个 ffmpeg ＝ 首声倒退）。
 
 ### 非目标（服务端侧：第 4–9 条）
 
@@ -239,7 +241,7 @@ tags: [http, static-whitelist, dav-proxy]
 5. **不引入任何 npm 依赖**（不变量 2）：ffmpeg 是外部二进制，路径只经 `FFMPEG` 环境变量改。
 6. **不做多码率 / 自适应**：`CLIP_BPS` 固定 128k。
 7. **不做服务端预热（参考实现的 `primeAudioInfo`）**：理由见 P4（`js/room.mjs` 148/150、`js/room/songs.mjs` 201/300 没有余量）。
-8. **不新增 KV 表、不改表结构**：`chorus_cache` 沿用（本文件不变量 8）。
+8. **不新增 KV 表、不改表结构**：`chorus_cache` 沿用（本文件不变量 8）。**ADR-0044 之后没人写它了**（客户端不再上报副歌起点 ⇒ 表空着；仓库没有迁移机制，DROP 要动部署库 ⇒ 表留着不删，空着无害）。
 9. **不做服务端主动的切片预热**：服务端不自己提前切没人要的片段 —— 服务端自己发起的切片只有「客户端来要的那一次」，不提前切下一首。**但客户端提前来取同一首歌的下一段时，服务端照常按请求切**：那是按需生成，不是预热；切出来的那一段与正式播放是同一份（缓存键 `(rel,t,d)` 不含 `sid`），不额外增字节。**「抽到歌时后台算 info」不算预热切片**：它只算这一首的总长与副歌起点（`?info=1` 的那份报告），不产生任何音频片段。**「副歌里就把下一首取好」（ADR-0011）也不算预热切片**：服务端只是**提前定好下一首的段起点**并随快照下发（起点这件事本来就是服务端的职责，ADR-0001），切片仍然等客户端来要才切。**「下一首的副歌片段在进入下一首之后取」（ADR-0034）同样不算**：客户端提前来要，服务端就照请求切 —— 服务端自己一个字节都不多切。
 
 （第 1–3 条（客户端侧）见 `js/room-page/SPEC.md`「## 片段模式（客户端义务）」的「非目标（客户端侧：第 1–3 条）」一节；第 10 条收在架构 SPEC 的切片音频裁决节里，本仓未收录架构 SPEC。）
@@ -259,6 +261,8 @@ tags: [http, static-whitelist, dav-proxy]
 #### 已知残留（实测于 `4abf979` 树）
 
 三条都有未做项编号（BL-61 / BL-62 / BL-63）；这里只记「收口那一刻到底是什么状态」—— **别按登记的原话读**，BL-62 的登记文字已被证伪过一次（审校 N1）。
+
+**ADR-0044 之后的读法**：这三条里提到的一切「整首降级路径」（`plan.clip === false`、整首预取、`waitChorusAt` 等人报副歌起点、回落整首）**都已经不存在了** —— 现在只有「片段」这一条路：副歌起点算不出来就从歌内 0 秒起放一段（`?t=0&d=45`），这一段也切不出来就**这一轮不出声**。下面三条留作历史记录。
 
 - **BL-61 已修**（`6ec3ae9`）：`js/room-page/song.mjs` 的 `prefetchNextSong` 把整首预取的兜底收紧到 `plan && plan.clip === false`（`js/room-page/song.mjs:438`）。`plan.clip === true` 但 `chorusAt` 算不出来那一格不再预取（`js/room-page/song.mjs:455` 的 else 只报 `duration` 就收工），与 `js/room-page/chorus.mjs:102` 早就写对的形状（`if (!plan || plan.clip !== false) return;`）一致。G1「整首请求 = 0」不再被这一态打破。
 - **BL-62 的 20 秒空等本轮修掉了，触发面也收窄了**（`9cf14c7`；**契约按纠正后的行为写**）：`chorusAt` 算不出来（`plan.clip === true && chorusAt === null`）时副歌那一步 `win` 为 `null`（`js/room-page/chorus.mjs:152`）—— **触发面只在 `?info=1` 分析失败的那一首**（服务端回 200 `{clip:true,total:null,chorusAt:null}`，`server/clip.mjs:199`）：**超时**那半边走的是 unknown（`?info=1` 请求失败 ⇒ 记进 `clipUnknown`），而 unknown 那一首现在**也不等**了。修法 = 把判据从「只排除 unknown」扩到「unknown **或**『问到了但副歌起点是空的』」（`js/room-page/chorus.mjs:160` 的 `noChorus`）⇒ 这两种情形都不再进 `waitChorusAt(s.id, 20000)`（`js/room-page/chorus.mjs:168`）—— 原先那里会**空等 20 秒**：这一态**没有任何人**会报 `chorusAt`（片段模式下 `js/room-page/song.mjs` 只在 `chorusAt != null` 时才报，`prefetchChorus` 又因 `pl.clip` 为真不跑）⇒ `atSec = 0, found = false`。接下来**不是「重装整首」**（登记文字是错的）：`loadedSrc === src` ⇒ `js/room-page/chorus.mjs:210` 的 `else if (loadedSrc !== src)` 不进 ⇒ **不重装、从歌内 0 秒起播**，由 `js/room-page/chorus.mjs:233` 的 `pl.playSegmentAt(from, CHORUS_LEN, …)`（此时 `from` = 0）现取一段（`js/player.js:1081` 的 `seekThenPlay` ⇒ `loadClipWindow(at, Math.min(len, CLIP_MAX_SEC))` ⇒ `?t=0&d=45`；`d` 的上限由 `js/player.js:365` 的 `CLIP_MAX_SEC` 夹住，45 夹不到 46）⇒ 这一首的歌内起点是 **2** 个（猜歌段 + 这个 0 秒段），**没有破** G2「≤2 个片段」的口径 —— 原登记里「第 3 个歌内起点 / `?t=0&d=46`」那半边复核后**不成立**（预取那一格在 `chorusAt` 为空时**不取**副歌段 ⇒ 这一首只有这两段请求；`d` 是 45 不是 46）。播放**正确**（状态行也诚实：「没算出这首歌的副歌，从头循环放这 45 秒」）。**产品问题（片段模式下等不到要不要等）仍留 BL-62**，本轮只把「白等 20 秒」去掉。

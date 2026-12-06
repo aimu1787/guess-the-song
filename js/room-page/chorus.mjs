@@ -1,14 +1,16 @@
 /* 房间这一首的「副歌运行时」（阶段 2b 建）：两页共用的副歌播放 / 看门狗 / 暂停继续。
  *
  * 这一份收走两页原来一字不差抄着的那些活儿：
- *   - 算副歌起点（prefetchChorus）、等服务端给副歌起点（waitChorusAt）；
  *   - 放副歌（playChorusForRoom）、副歌掉音后自动续播（ensureChorusLoop）；
  *   - 「暂停 / 继续」按钮与快捷键的那一套（syncChorusPauseBtn / toggleChorusPause）；
  *   - 副歌时把音量压到一半（syncChorusVolume）。
  *
  * 两页不一样的地方一律走 hooks —— 这里**不许**出现 if (mode === 'bid')：
- *   - 副歌起点要不要取整（chorusFrom）；
  *   - 结算后算不算「还在副歌里」（settledIsChorus）。
+ *
+ * 副歌起点只有一个来源：服务端 ?info=1（`server/clip.mjs` 的分析结果）。
+ * 客户端**不许**自己算（那要拉整首，ADR-0044 之后整首这条路已经没有了）。
+ * 算不出起点 ⇒ 从歌内 0 秒起放同样长的一段（?t=0&d=45，server/SPEC.md 的 BL-62）。
  *
  * 播放器（player）与 <audio> 都在页面末尾才准备好，所以一律经
  * hooks.getPlayer() / hooks.getAudio() 现取现用；
@@ -18,7 +20,7 @@
  * 顶层不碰 document / window / localStorage：
  * `node -e "import('./js/room-page/chorus.mjs')"` 只加载代码，不动页面。
  */
-import { lsGet, lsSet, fmtTime, isNum } from '../util.js';
+import { fmtTime } from '../util.js';
 
 import { CHORUS_LEN, chorusWindow } from '../chorus-core.js';   // 副歌循环放多长（两页一样）+ 副歌片段窗口（唯一口径）
 // 封面地址：副歌是揭底**之后** ⇒ 封面该在（跟揭底那一刻写的是同一条地址，见 cover-url.mjs）
@@ -52,7 +54,8 @@ export function createChorusRuntime({ mode = 'solo', els, hooks = {}, song = nul
   // —— 这一份的看门狗状态（每个实例各持一份，绝不落成模块级 let）——
   let chorusKickAt = 0;      // 下次允许拉起副歌的时刻（拉起一次歇 1.5 秒，别反复起播）
   let chorusKicking = false; // 正在拉起副歌
-  // 这一首的副歌片段切不出来过（400 / 502）→ 这一首回落整首，不再反复试（只回落一次）
+  // 这一首的副歌段切不出来过（400 / 502）⇒ 这一首不再试副歌段，
+  // 直接放「歌内 0 秒起的那一段」（没有整首可退，ADR-0044）
   const clipBroken = new Set();
 
   const player = () => (h.getPlayer ? h.getPlayer() : null);
@@ -110,50 +113,6 @@ export function createChorusRuntime({ mode = 'solo', els, hooks = {}, song = nul
     gateOn = true;
   }
 
-  // 副歌起点算出来之前，别让服务端干等：本地先算，算出来报给服务端
-  // （阶段 8 切片层例外：片段模式下起点只认服务端的 ?info=1，客户端不许为算起点拉整首）
-  async function prefetchChorus(s) {
-    if (!s || !s.songId) return;
-    // 这一首的切片状态（跟 playChorusForRoom 读的是同一份 clipPlans）：
-    //   clip === true  → 片段模式：副歌起点只认服务端的 ?info=1，客户端不许为算起点拉整首
-    //   clip === false → 服务端没 ffmpeg（`server/SPEC.md`「降级三态」一节的降级态）：保留整首兜底
-    //   状态未知       → 这一首还没问回来，**或问过没问到**（`clipPlans` 里没有这一首）：
-    //                    本地不算副歌，等服务端（不猜起点）
-    const plan = (song && song.clipPlanFor) ? song.clipPlanFor(s.songId) : null;
-    if (!plan || plan.clip !== false) return;
-    // 服务端已经知道这一首的副歌起点了（别人算过 / sqlite 里存着）：不用再下载一遍去算
-    if (isNum(s.chorusAt)) return;
-    const key = `guess-the-song.chorus.room.${s.songKey || s.songId}`;
-    const cached = lsGet(key);
-    if (cached && isNum(cached.at)) {
-      if (!isNum(s.chorusAt)) await h.api(`/api/room/${s.id}/chorus`, { at: cached.at });
-      return;
-    }
-    try {
-      const src = `/api/room/${s.id}/audio?song=${encodeURIComponent(s.songId)}`;
-      // fetchSrc 跟播放那次是同一个地址：整首已经拉下来了就直接用，不再下一遍
-      const fake = { rel: `room:${s.songKey || s.songId}`, src, fetchSrc: src, title: s.songId, total: s.songDuration || 0 };
-      const pl = player();
-      const r = pl ? await pl.analyzeChorus(fake, true) : null;
-      if (r && isNum(r.at)) {
-        lsSet(key, { at: r.at, at_time: Date.now() });
-        await h.api(`/api/room/${s.id}/chorus`, { at: r.at });
-      }
-    } catch { /* 算不出来就算了 */ }
-  }
-
-  // 服务端还没算出来时它一直在那儿等；超时就当「没有」（返回 NaN）
-  function waitChorusAt(id, timeout) {
-    return new Promise((resolve) => {
-      const t0 = Date.now();
-      const iv = setInterval(() => {
-        const st = state();
-        if (st && st.id === id && isNum(st.chorusAt)) { clearInterval(iv); resolve(st.chorusAt); }
-        else if (Date.now() - t0 > timeout) { clearInterval(iv); resolve(NaN); }
-      }, 300);
-    });
-  }
-
   async function playChorusForRoom(s) {
     ensureGate();
     // 用户按了暂停：这一轮副歌不再被拉起来（tick / 房间同步 / 看门狗都算）
@@ -170,89 +129,77 @@ export function createChorusRuntime({ mode = 'solo', els, hooks = {}, song = nul
     const art = coverUrl(s.id, s.songId);
     document.body.classList.remove('guess');
     // —— 片段模式（阶段 8 · S8-5）——
-    // 这一首能不能切片、副歌起点在哪，服务端 ?info=1 已经答过了（song.mjs 问过，记在 clipPlans 里）。
-    // 副歌起点**只认这一个来源**：在这儿再算一遍，窗口就会跟预取那一段对不上，
-    // 浏览器缓存命不中，同一段音频白下一遍（G2「一首歌 ≤2 个片段」直接破）。
+    // 副歌起点**只认 ?info=1 问回来的那一个**（服务端算，客户端不许自己算）：
+    // 在这儿再算一遍，窗口就会跟预取那一段对不上，浏览器缓存命不中，同一段音频白下一遍（G2「一首歌 ≤2 个片段」直接破）。
+    // 客户端上报副歌起点那条链已删（ADR-0044）：整首要靠它算，服务器硬依赖 ffmpeg 之后不需要了。
     const plan = (song && song.clipPlanFor) ? song.clipPlanFor(s.songId) : null;
-    let win = (plan && plan.clip && !clipBroken.has(s.songId)) ? chorusWindow(plan.chorusAt) : null;
-    // 这一首**问过、没问到**（unknown，song.mjs 的 clipUnknownFor）：本局没人会报它的副歌起点
-    //（客户端只报 ?info=1 问回来的，服务端也不会自己推进 room 状态）⇒ 不进 waitChorusAt
-    //（那会白等 20 秒），按「本地不算副歌、等服务端」走。
+    // 这一首**问过、没问到**（unknown，song.mjs 的 clipUnknownFor）：副歌起点无从谈起 ⇒ 按「从 0 秒起」处理
     const unknown = !!(song && song.clipUnknownFor && song.clipUnknownFor(s.songId));
-    // 「问到了、但副歌起点算不出来」也是**没人会报**的那一态：
-    // 服务端分析失败时回的就是 `{clip:true,total:null,chorusAt:null}`（`server/clip.mjs`）⇒
-    // 这一局没人会报它的 chorusAt ⇒ 等 20 秒必然是空的 ⇒ 跟 unknown 一样**不等**。
-    const noChorus = unknown || !!(plan && plan.clip && !win);
-    // 服务端还没算出来时 s.chorusAt 是 null —— 必须当成「不知道」，
-    // 用全局 isFinite() 判断会把 null 当成 0，于是副歌永远从 0000 开始播。
-    let atSec = isNum(s.chorusAt) ? s.chorusAt : NaN;
-    // 片段模式：?info=1 已经给了副歌起点 → 不用干等服务端（整首模式才等那 20 秒）
-    if (!isNum(atSec) && win) atSec = plan.chorusAt;
-    if (!isNum(atSec) && !noChorus) {
-      h.setStatus('正在找副歌…');
-      atSec = await waitChorusAt(s.id, 20000);
-    }
-    if (!isNum(atSec)) {
-      const cached = lsGet(`guess-the-song.chorus.room.${s.songKey || s.songId}`);
-      if (cached && isNum(cached.at)) atSec = cached.at;
-    }
-    let found = true;
-    if (!isNum(atSec)) { atSec = 0; found = false; }
+    const win = (plan && !plan.failed && !unknown) ? chorusWindow(plan.chorusAt) : null;
+    // 要装的那一段：副歌窗口（有起点、且这一首的副歌段没切坏过），或 0 秒起 CHORUS_LEN 秒
+    //（server/SPEC.md 的 BL-62：副歌都从歌内 0 秒起播 … 现取一段（?t=0&d=45），不重装整首）。
+    const wantChorus = !!(win && !clipBroken.has(s.songId));
+    let seg = wantChorus ? win : { t: 0, d: CHORUS_LEN };
+    let from = wantChorus ? (Number(plan.chorusAt) || 0) : 0;
+    const totalSec = Math.round(Number(s.songDuration) || 0);
     const pl = player();
-    // 服务端记的歌长来自标签，可能是错的（标签写的 3:32，真歌 4:14）：
-    // 副歌起点超出它就会被播放器拒掉，副歌干脆不响 —— 所以按真实长度夹一下
-    const totalSec = Math.round(Number(s.songDuration) || (pl && pl.song && pl.song.total) || 0);
-    // 片段模式：atSec 就是服务端给的那个副歌起点，窗口已经按它算好了 ——
-    // 这里再夹一下就把窗口改掉了，缓存又命不上了（整首模式才夹）
-    if (!win && totalSec > 0 && atSec > totalSec - 1) atSec = Math.max(0, totalSec - 1);
-    // 这一首已经装在播放器里了（猜歌阶段装的）：别再装一遍 —— 再设一次 src 会让浏览器
-    // 把封面重取一遍、把媒体请求重开一遍，副歌要等它 metadata 就绪才出声。
-    // 片段模式另有一套判据：比的是「片段窗口」，不是「整首地址」——
-    // 片段模式下 pl.song.fetchSrc 记的是**整首**地址，拿它比会每次都判成「没装过」，
-    // 于是每轮都重装一次（媒体请求重开、封面重取，副歌开头一卡）；同一个窗口就该命中。
-    const loadedSrc = pl && pl.song ? (pl.song.fetchSrc || pl.song.src) : '';
-    if (win && pl) {
-      // 片段模式：只取副歌这一段（?t=&d=），整首一个字节都不下（`js/room-page/SPEC.md`「问题与验收判据」一节 G1）
-      const clipSrc = pl.clipSrcFor(src, win.t, win.d);
-      const same = pl.clip && pl.clip.t === win.t && pl.clip.d === win.d;
-      if (!same) {
+    // 装这一段：只有片段（?t=&d=），整首一个字节都不下（`js/room-page/SPEC.md`「问题与验收判据」一节 G1）
+    let loaded = false;
+    if (pl) {
+      // 同一段窗口**且同一首歌**已经装在播放器里了：别再装一遍 —— 再设一次 src 会让浏览器
+      // 把封面重取一遍、把媒体请求重开一遍，副歌要等它 metadata 就绪才出声。
+      // （片段模式下 pl.song.fetchSrc 记的是**整首地址**（stripClipParams 之后的那个），
+      //   所以拿它跟 src 比就能分清「还是这一首」还是「上一首恰好窗口一样」。）
+      const sameBase = !!(pl.song && (pl.song.fetchSrc || pl.song.src) === src);
+      const same = sameBase && !!(pl.clip && pl.clip.t === seg.t && pl.clip.d === seg.d);
+      if (same) {
+        loaded = true;
+      } else {
         try {
           await pl.setExternalSong({
-            ...chorusSongMeta(s), art, src: clipSrc, total: (plan && plan.total) || 0
-          }, { clip: win });
+            ...chorusSongMeta(s), art, src: pl.clipSrcFor(src, seg.t, seg.d),
+            total: (plan && plan.total) || totalSec,
+          }, { clip: seg });
+          loaded = true;
         } catch (e) {
-          // 降级：这一段切不出来（400 / 502）→ 这一首改放整首，**只回落这一次**
-          console.info('[clip] 副歌这一段切不出来，改放整首：', String((e && e.message) || e));
-          clipBroken.add(s.songId);
-          win = null;
-          await pl.setExternalSong({
-            ...chorusSongMeta(s), art, src, total: (plan && plan.total) || 0
-          });
+          console.info('[clip] 副歌这一段切不出来：', String((e && e.message) || e));
+          // 没有整首可退（ADR-0044）⇒ 退到「歌内 0 秒起的那一段」；还是切不出来就这一轮不出声。
+          if (wantChorus) {
+            clipBroken.add(s.songId);
+            seg = { t: 0, d: CHORUS_LEN };
+            from = 0;
+            try {
+              await pl.setExternalSong({
+                ...chorusSongMeta(s), art, src: pl.clipSrcFor(src, 0, CHORUS_LEN),
+                total: (plan && plan.total) || totalSec,
+              }, { clip: seg });
+              loaded = true;
+            } catch (e2) {
+              console.info('[clip] 副歌这一段与 0 秒起的那一段都切不出来：', String((e2 && e2.message) || e2));
+            }
+          }
         }
       }
-    } else if (loadedSrc !== src) {
-      // 整首路径（这一首切不了 / 副歌起点未知）：装法照旧，只是把歌曲信息带上
-      //（曲名 / 歌手 / 专辑 / 年代）——播放器会把它们写进信息区，年代缺了会闪一下（GTS-10）
-      if (pl) await pl.setExternalSong({
-        ...chorusSongMeta(s), art, src, total: 0
-      });
-      else console.warn('[room] player 未就绪，跳过装副歌片段');
+    } else {
+      console.warn('[room] player 未就绪，跳过装副歌片段');
     }
-    // 片段模式：这一段从**副歌本体起点**播（`js/room-page/SPEC.md`「播放器接口」一节 P5：请求那一个片段并从头播）：
+    h.setStatus(!loaded
+      ? '这一段取不到（这一题照常猜）'
+      : (wantChorus
+        ? `副歌从 ${fmtTime(from)} 开始，循环放这 ${CHORUS_LEN} 秒`
+        : `没算出这首歌的副歌，从歌里 0 秒起放这 ${CHORUS_LEN} 秒`));
+    // 播放区间：副歌从**副歌本体起点**播（`js/room-page/SPEC.md`「播放器接口」一节 P5：请求那一个片段并从头播）：
     // 播放区间 = [chorusAt, chorusAt + CHORUS_LEN)，from 一律取 plan.chorusAt（服务端 ?info=1 给的
-    // 那个副歌起点），不是片段窗口起点 win.t —— PRE_ROLL 的语义是「片段窗口的前置余量，
-    // **不属于播放区间**」：win.t 可以更早（片段要早一点到，播放从副歌本体开始）。
+    // 那个副歌起点），不是片段窗口起点 seg.t —— PRE_ROLL 的语义是「片段窗口的前置余量，
+    // **不属于播放区间**」：seg.t 可以更早（片段要早一点到，播放从副歌本体开始）。
     // 播放器会自己减掉 mediaBase 换算成 <audio> 里的位置（js/player.js mediaTime()）——
     // 这里**不许**再减一次、也不许再加一次。
-    // 整首模式：还是原来的歌内起点（hooks.chorusFrom 的取整口径不变）。
-    const from = win ? plan.chorusAt : (h.chorusFrom ? h.chorusFrom(atSec) : atSec);
-    h.setStatus(found
-      ? `副歌从 ${fmtTime(from)} 开始，循环放这 ${CHORUS_LEN} 秒`
-      : `没算出这首歌的副歌，从头循环放这 ${CHORUS_LEN} 秒`);
+    // 没有副歌起点 ⇒ from = 0（从歌内 0 秒起放这一段）。
     // 和拍卖模式一样：副歌这 45 秒循环放，直到大家都准备好开始下一首。
     // 最后一首不循环：放完这一遍就停（结算会盖上来，没有「下一首」可等）
     // 出声之前再查一次暂停：上面等副歌起点可能等了很久，用户可能在这期间按了暂停
     if (pauseHolds(s.songId)) return;
+    if (!loaded) return;              // 这一段没取到 ⇒ 这一轮不出声（这一题照常计时、照常能猜）
     if (pl) pl.playSegmentAt(from, CHORUS_LEN, '副歌', {
       repeat: () => {
         const st = state();
@@ -362,8 +309,6 @@ export function createChorusRuntime({ mode = 'solo', els, hooks = {}, song = nul
   }
 
   return {
-    prefetchChorus,
-    waitChorusAt,
     playChorusForRoom,
     ensureChorusLoop,
     syncChorusPauseBtn,

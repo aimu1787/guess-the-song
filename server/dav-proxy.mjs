@@ -139,7 +139,7 @@ export async function proxyDav(req, res, sess, rel, url) {
 const AUDIO_RE = /\.(mp3|m4a|m4b|flac|ogg|oga|opus|wav|aac|wma|ape|aiff|alac)$/i;
 const COVER_NAMES = ['cover.jpg', 'folder.jpg', 'front.jpg', 'album.jpg'];
 // 读一段字节（Range）。timeoutMs：等第一个字节的上限；读整首歌（切片分析）要放宽一点 ——
-// NAS 转起来慢一点就掐掉的话，切片直接失败、退回「整首播放」那条路。
+// NAS 转起来慢一点就掐掉的话，切片直接失败（502）、这一段没声音：服务端不再有「放整首」那条降级路。
 export async function davRead(sess, rel, range, timeoutMs = 5000) {
   const headers = { authorization: basicAuth(sess.user, sess.pass) };
   if (range) headers.range = range;

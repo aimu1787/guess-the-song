@@ -1,9 +1,12 @@
 /* 曲库选择 / 校验 / 抽歌（阶段 3 · 3c-1 从 js/room.mjs 的选歌族搬出）
  *
- * 三个缓存的归属（阶段 3 契约第 5 条：跨模块共享可变状态统一经 ctx 注入）：
- *   · chorusCache / durationCache 是**状态** → 由 js/room.mjs 的 createRoomStore 建，
- *     经 ctx.caches 注入（case 'chorus' 也要读 chorusCache → 必须走 ctx，不许直接 import 模块级 Map）；
+ * 缓存的归属（阶段 3 契约第 5 条：跨模块共享可变状态统一经 ctx 注入）：
+ *   · durationCache 是**状态** → 由 js/room.mjs 的 createRoomStore 建，
+ *     经 ctx.caches 注入（必须走 ctx，不许直接 import 模块级 Map）；
  *   · knownShort 是**读 durationCache 的谓词**（不是状态）→ 就在本模块里，读 ctx.caches.durationCache。
+ *
+ * 副歌起点不再由客户端上报（ADR-0044）：服务端自己分析整首就得出起点（?info=1 的 chorusAt），
+ * 客户端报一遍只是把同一个数在房间里传一趟 ⇒ chorusCache / room.chorusAt 那一族已删。
  *
  * 本模块顶层零副作用、零模块级可变状态：有状态的东西（缓存 / 落盘 / DAV / songKey）一律经 ctx 拿；
  * 纯 helper（addLog）直接从 js/room/state.mjs import。
@@ -14,7 +17,7 @@ import { addLog, clearParts, randomStartSec } from './state.mjs';
 
 // 抽歌门槛：短于这个秒数的歌不抽。
 // 45 秒的副歌要整段装得下：= js/chorus-core.js:9 的 CHORUS_LEN（45）+ 1。
-// 12 秒那种短歌抽进来，每个玩家的 playChorusFor 都会在 waitChorusAt(s.id, 20000) 上白等满 20 秒，
+// 12 秒那种短歌抽进来，每个玩家的 playChorusFor 都会在等副歌起点上白等一会儿，
 // 而状态行还写着「放完这 45 秒」，话术跟实际放的长度对不上。
 const MIN_SONG_SEC = 46;
 // 一次 pickSong() 最多读几次歌长（含最后认下的那一首）：抽到太短的换一首，最多换 4 次。
@@ -86,13 +89,15 @@ export function createSongs(ctx) {
   // 每轮就是再读一次标题（读的是本地缓存 + DAV 的标签 ⇒ 便宜）。
   const EXACT_WAIT_ROUNDS = 30;
   const EXACT_WAIT_MS = 2000;
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // 这个等待是**后台任务** ⇒ 别让它把进程吊着（unref）：
+  // 服务端自己有 400ms 一拍的时钟在跑，进程不会因为少这一次等待就退出；
+  // 而测试里「永远等不到精确歌长」那种房间，不该拖住整个测试文件跑完。
+  const sleep = (ms) => new Promise((r) => { const t = setTimeout(r, ms); t.unref?.(); });
 
   // 后台读下一首的歌长 ⇒ 定好它的段起点（ADR-0011）。
   // **只用精确值**：服务端 ffprobe 探出来的长度是估的（VBR 可能偏小 9%，ADR-0010）⇒
   // 拿估的值定起点，起点可能落在歌的外面（静音）。估的值只当「还不知道」。
-  // 精确值的来源：info 缓存（这首歌放过 ⇒ 缓存里有）或客户端在副歌里报回来的
-  // （`actions-lobby.mjs` 的 duration 动作的「下一首」那一支）。
+  // 精确值的来源：info 缓存（这首歌放过 ⇒ 缓存里有）。
   //
   // **估的时候不要就此收手**（ADR-0036）：info 缓存（整首解码算出来的精确长度）在后台慢慢变热
   // （`serve.mjs` 的 readTitle 会 warmInfo）⇒ 等它热了再读一次就是精确值 ⇒ 起点能定下来。
@@ -125,6 +130,46 @@ export function createSongs(ctx) {
       room.nextSongThirdStartAt = randomStartSec(sec);
     }
     room.nextSongMetaDirty = true;   // 时钟 tick 认出它 ⇒ 落盘 + 推快照
+  }
+
+  // 当前这一首的歌长：服务端自己等精确值（ADR-0044）。
+  //
+  // 为什么不用客户端报：切片模式下客户端那份精确值来自 ?info=1 ⇒ 服务端读的是**同一个**
+  // info 缓存（单飞）⇒ 客户端报上来只是多一个来回，还没有服务端自己等快。
+  // 真正需要救的是「服务端啥都不知道」：ffprobe 探不到 / 标签与侧车都没有 ⇒
+  // `room.songDuration = 0` ⇒ 起点定不了 ⇒ 只能从 0:00 开播（那是前奏，剧透）。
+  // 这里等 info 缓存热起来，拿到精确值就：
+  //   · 把数字改对（估的 → 精确的，ADR-0010：估的不敢用来定起点）；
+  //   · 起点还没定 ⇒ 现在定（倒计时里就能把第一段取回来，ADR-0004）；
+  //   · 已经在猜歌、而之前是从 0:00 播的 ⇒ 换成随机片段（resegmentSolo）。
+  // 估的值被纠正时**只改数字、不换段**（ADR-0010）：换段会把正在猜的这一段换掉。
+  async function planCurrentSongLength(room, rel, sid) {
+    let meta = null;
+    let sec = 0;
+    for (let round = 0; round < EXACT_WAIT_ROUNDS; round++) {
+      meta = await readSongMeta(room, rel);
+      if (!meta) return;
+      sec = Math.round(Number(meta.duration) || 0);
+      if (sec > 0 && !meta.durationEstimated) break;   // 拿到精确值了 ⇒ 不用再等
+      if (room.songId !== sid) return;                  // 换歌了 ⇒ 这份读数作废
+      await sleep(EXACT_WAIT_MS);
+    }
+    if (!(sec > 0)) return;
+    if (meta.durationEstimated) return;   // 估的：用它定起点会让起点落在歌的外面（静音）
+    if (room.songId !== sid) return;      // 换歌了 ⇒ 这份读数作废
+    const wasUnknown = !(room.songDuration > 0);
+    room.songDuration = sec;
+    room.songDurationEstimated = false;
+    if (room.mode === 'solo') {
+      if (room.phase === 'starting') {
+        // 倒计时里 ⇒ 把这一首的段起点定好（客户端趁倒计时把第一段取回来）
+        ctx.flow.prepareSoloSegments(room);
+      } else if (room.phase === 'guessing' && wasUnknown) {
+        // 已经在猜歌了，而之前是从 0:00 播的（那是前奏）⇒ 换成随机片段
+        ctx.flow.resegmentSolo(room);
+      }
+    }
+    room.songMetaDirty = true;   // 时钟 tick 认出它 ⇒ 落盘 + 推快照
   }
 
   async function pickSong(room) {
@@ -204,9 +249,8 @@ export function createSongs(ctx) {
     room.songAlbum = '';
     room.songDuration = 0;
     room.songDurationEstimated = false;   // 这一首的歌长是「估的」还是精确的（ADR-0010）
-    // 副歌起点：服务器记住（曲库路径 → 起点），同一首歌再出现时直接复用
-    room.chorusAt = ctx.caches.chorusCache.has(rel) ? ctx.caches.chorusCache.get(rel) : null;
-    room.chorusBySong.set(sid, room.chorusAt);
+    // 副歌起点不再由客户端上报（ADR-0044）：服务端自己分析整首就得出起点（?info=1 的 chorusAt），
+    // 客户端报一遍只是把同一个数在房间里传一趟 ⇒ 这一族（chorusCache / chorusAt）已删。
     if (meta) {
       // 文件名拆一份备用：标签 / json 缺歌名或歌手时（比如老 json 把歌手写成了歌名）补上。
       // 次序以服务端认出来的为准（`meta.order`：标签或曲库里的 json 对得上文件名哪一边），
@@ -231,12 +275,15 @@ export function createSongs(ctx) {
     // 这一首多长：服务端读到多少算多少（标签 / 侧车 / info 缓存 / ffprobe 探测，ADR-0010）
     room.songDuration = sec;
     room.songDurationEstimated = estimated;
-    // 客户端在倒计时里量的时长只对「准备好的那一首」有效，换过歌就不能套用。
-    // 客户端量的是**精确值**（整首解码出来的）⇒ 它比服务端的**估计值**准 ⇒ 盖过去（标记也去掉）。
+    // 下一首的歌长（服务端自己等出来的**精确值**，ADR-0011 / ADR-0044）：
+    // 只对「准备好的那一首」有效，换过歌就不能套用。
     if (preparedDuration && rel === preparedRel && (!room.songDuration || room.songDurationEstimated)) {
       room.songDuration = preparedDuration;
       room.songDurationEstimated = false;
     }
+    // 服务端还没拿到精确歌长（估的、或压根不知道）⇒ 后台等 info 缓存热起来（ADR-0044）：
+    // 客户端不再上报歌长了（那条链是冗余的）⇒ 精确值只能由服务端自己等。
+    if (!room.songDuration || room.songDurationEstimated) void planCurrentSongLength(room, rel, sid);
     addLog(room, room.mode === 'solo'
       ? `第 ${room.songIndex + 1} 首开始`
       : `第 ${room.songIndex + 1} 首开始拍卖`);

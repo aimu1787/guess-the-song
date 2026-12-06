@@ -3,8 +3,8 @@
  *
  * 这些函数原来留在两个页面的内联脚本里（拍卖页 108 行 / solo 3 行），这一份把真身收进来，
  * 页面那边只剩同名薄包装（sideMaybeReplayTogether / flushPendingReplay / onPhaseExtra /
- * renderSideScores / renderSideLobby / syncClaimButtons / reportRoomDuration /
- * fetchRoomDuration / randomStart / soloSide），调用点一行不改。
+ * renderSideScores / renderSideLobby / syncClaimButtons / fetchRoomDuration /
+ * randomStart / soloSide），调用点一行不改。
  *
  * 拍卖页的重播时序（live 判断 / pendingReplay 补播 / 8 秒窗口）**不跟单排页统一**：
  * 它原样搬过来（SPEC 风险④）。
@@ -47,8 +47,6 @@ export function createBidExtra({
     lastReplay: null,        // 最近一次重播的区间（{start, len, songId}）：加载好这首歌时如果刚好在重播，就照它播
     roomDuration: 0,         // 这首歌有多长（浏览器解一下码就知道）
     roomDurationFor: '',     // 上面那个长度是哪一首的
-    reportedDuration: 0,     // 已经报给服务端的长度
-    reportedDurationFor: '', // 报的是哪一首（同一首不重复报）
     claimSec: 0,             // 选起点：这一首从第几秒开始
   };
 
@@ -162,24 +160,9 @@ export function createBidExtra({
     els.claimGo.disabled = !can;
   }
 
-  // 这首歌有多长（浏览器解一下码就知道），用来算随机起点
-  async function reportRoomDuration(dur, s) {
-    const roomId = getRoomId();
-    if (!roomId || !dur) return;
-    // 服务端已经有长度，但差了 2 秒以上（标签里的时长不准）：照样报上去纠正它
-    if (s && Number(s.songDuration) > 0 && Math.abs(Number(s.songDuration) - dur) <= 2) return;   // 服务端已经知道这一首多长，别再发一遍
-    const sid = (s && s.songId) || '';
-    if (dur === state.reportedDuration && sid === state.reportedDurationFor) return;
-    state.reportedDuration = dur;
-    state.reportedDurationFor = sid;
-    // **带上歌号**：服务端按歌号核对 —— 报的是别的歌（换歌那一刻的旧上报）就不写，
-    // 免得把这一首的 `songDuration` 污染了（随机起点靠它选段）。
-    try { await api(`/api/room/${roomId}/duration`, { duration: dur, song: sid }); } catch (e) { /* 忽略 */ }
-  }
-
   async function fetchRoomDuration(s) {
     // 量歌长只量一次「每首」。以前是「一个房间只量一次」，第二首起直接返回上一首的长度、
-    // 也就不再报给服务端了；而且那一次还是另开一个 <audio> 去下载整首歌，白跑一趟。
+    // 也就不再报给服务端了（ADR-0044）；而且那一次还是另开一个 <audio> 去下载整首歌，白跑一趟。
     if (!s || !s.songId) return 0;
     if (state.roomDuration && state.roomDurationFor === s.songId) return state.roomDuration;
     const player = getPlayer();
@@ -202,5 +185,5 @@ export function createBidExtra({
   }
 
   return { state, sideMaybeReplayTogether, flushPendingReplay, onPhaseExtra, renderSideScores,
-           renderSideLobby, syncClaimButtons, reportRoomDuration, fetchRoomDuration, randomStart };
+           renderSideLobby, syncClaimButtons, fetchRoomDuration, randomStart };
 }

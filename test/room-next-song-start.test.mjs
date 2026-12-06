@@ -1,14 +1,16 @@
 // ADR-0036：服务端这一侧的两件事
-//   ① 副歌起点能**按歌号**报（body.song = 下一首的歌号）⇒ 不污染当前这一首的 chorusAt；
+//   ① 副歌起点不再由客户端上报（ADR-0044）：`/chorus` 这个 action 已经没了（404）；
 //   ② 下一首的**段起点**服务端自己能定下来：估的歌长不算数，但要**等**到精确值
 //      （info 缓存热起来以后再读一次就是精确值）—— 不等的话客户端在倒计时里取不到下一首的第一段。
 //
 // 缝：房间门面的公开接口 —— createRoomStore() 的 handle / tick / snapshot。
 // 替身：假 WebDAV（readTitle 的返回值随调用次数变）、假 HTTP 收发、假时钟。
 //
-// 假 DAV 的 readTitle：前两次返回「估的」时长（durationEstimated = true，模拟服务端自己探的），
-// 第三次起返回精确值（模拟 info 缓存热了）。这个顺序对应实际：开局时抽歌读一次、
-// 接着给下一首读一次（还是估的）⇒ 再等一轮就热了。
+// 假 DAV 的 readTitle：**按歌**计数（每一首的前两次读返回「估的」时长，durationEstimated = true，
+// 模拟服务端自己探的），第三次起返回精确值（模拟 info 缓存热了）。
+// 这个顺序对应实际：开局时抽歌读一次、接着给下一首读一次（还是估的）⇒ 再等一轮就热了。
+// （按歌计数是必须的：ADR-0044 之后服务端**当前这一首**也会自己去等精确值，
+//   那几读只把它自己那一首读热，不该把下一首也读热了。）
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
@@ -16,14 +18,15 @@ import { createRoomStore } from '../js/room.mjs';
 import { COUNTDOWN_MS } from '../js/room-protocol.mjs';
 
 function fakeDav({ duration = 200, exactAfter = 2 } = {}) {
-  let reads = 0;
+  const reads = new Map();   // 按歌计数：每一首各数各的
   return {
     hasDefault: () => true,
     createSession: async () => ({ sid: 'sid-test' }),
     listFiles: async () => ['一首歌.mp3', '第二首.mp3'],
-    readTitle: async () => {
-      reads += 1;
-      const estimated = reads <= exactAfter;
+    readTitle: async (_sid, rel) => {
+      const n = (reads.get(rel) || 0) + 1;
+      reads.set(rel, n);
+      const estimated = n <= exactAfter;
       return { title: '测试歌', artist: '测试歌手', duration, order: 'artist', durationEstimated: estimated };
     },
     reads: () => reads,
@@ -84,26 +87,12 @@ async function soloRoom({ duration = 200, exactAfter = 2 } = {}) {
 }
 
 describe('ADR-0036 · 下一首的排期与服务端的段起点', () => {
-  test('副歌起点带歌号报（下一首）：不污染当前这一首的 chorusAt', async () => {
-    const { store, room, roomId, pidA, snap } = await soloRoom();
-    const before = snap().chorusAt;
-    const nextSid = room.nextSongId;
-    assert.ok(nextSid, '下一首应该已经定下来了');
-
-    const res = await call(store, 'POST', `/api/room/${roomId}/chorus`, { at: 245, song: nextSid }, pidA);
-    assert.equal(res.status, 200, '报下一首的副歌起点应该成功');
-
-    assert.equal(room.chorusAt, before, '报下一首不该动当前这一首的 chorusAt');
-    assert.equal(room.chorusBySong.get(nextSid), 245, '下一首的副歌起点该按歌号存下');
-  });
-
-  test('副歌起点不带歌号报（这一首）：照旧写进这一首的 chorusAt', async () => {
+  test('副歌起点不再由客户端上报：/chorus 这个 action 没了（ADR-0044）', async () => {
     const { store, room, roomId, pidA } = await soloRoom();
 
-    const res = await call(store, 'POST', `/api/room/${roomId}/chorus`, { at: 245 }, pidA);
-    assert.equal(res.status, 200, '报这一首的副歌起点应该成功');
-
-    assert.equal(room.chorusAt, 245, '这一首的副歌起点该写进 room.chorusAt');
+    const res = await call(store, 'POST', `/api/room/${roomId}/chorus`, { at: 245, song: room.nextSongId }, pidA);
+    assert.equal(res.status, 404, '副歌起点改由服务端自己算（?info=1）⇒ 客户端没有上报这条路了');
+    assert.equal(room.chorusAt, undefined, '房间里不再有 chorusAt 这个字段');
   });
 
   test('估的歌长不算数，但要等：等到了精确值就把下一首的段起点定下来', async () => {

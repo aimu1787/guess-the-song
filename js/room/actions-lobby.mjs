@@ -11,13 +11,13 @@
 // 收敛的是「调用点数量」，不是写盘内容：原来会写盘的每一支，收敛后仍然写盘一次。
 // 本模块顶层零副作用、零模块级可变状态：有状态的东西（落盘 / 广播 / 快照 / 域函数）一律经 ctx 拿；
 // 纯 helper（captainOf / addLog / clampInt）直接从 js/room/state.mjs import。
-import { captainOf, addLog, clampInt, other, randomStartSec } from './state.mjs';
+import { captainOf, addLog, clampInt, other } from './state.mjs';
 import { BID_WINDOW_MS } from '../room-protocol.mjs';
 
 export function createLobbyActions(ctx) {
   // 装配顺序（SPEC）：ctx → songs → flow → game → actions-*，所以这里 ctx.flow / ctx.game / ctx.songs 都已就位。
   if (!ctx || !ctx.flow || !ctx.game || !ctx.songs) throw new Error('createLobbyActions: ctx 未装配');
-  return { join, leave, side, rename, start, check, bid, duration, durationSolo };
+  return { join, leave, side, rename, start, check, bid, durationSolo };
 }
 
 // 加入房间：名字 / 队伍 / 玩家身份 / pid / 凭据 都由客户端带上来。
@@ -123,68 +123,6 @@ async function bid(ctx, room, msg) {
     // 现在由 router 统一落盘一次（偏差 ⑥：SSE 推送收敛为 1 次）
   }
   return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: true };
-}
-
-// 客户端解出这首歌有多长，报给服务端（超时随机起点要用）。
-async function duration(ctx, room, msg) {
-  const { player, body } = msg;
-  if (!player) return { status: 400, body: { error: '你不在这个房间里' }, changed: false };
-  const d = Math.max(0, Math.round(Number(body?.duration) || 0));
-  // 倒计时里预取下一首时顺手量到的长度：记在下一首头上，换歌时直接用
-  if (body?.song && room.nextSongId && body.song === room.nextSongId) {
-    // 3c-4：changed = 这一支原来有没有落盘（原来 save + broadcast = 推两次，现在 router 落盘一次）
-    if (d > 0) {
-      // **歌长没变也要往下走**（ADR-0036）：服务端后台读那一首的元数据时可能已经把
-      // `nextSongDuration` 设成了同一个数（`songs.mjs` 的 planNextSongSegments），
-      // 而那次读只拿到**估的**时长 ⇒ 起点没定（估的不敢用来定起点，ADR-0010）。
-      // 早先那版在这里 `d !== room.nextSongDuration` 就整段跳过 ⇒ 客户端这次精确歌长白报 ⇒
-      // 起点一直是 0 ⇒ 客户端在倒计时里取不到下一首的第一段 ⇒ 换歌那一刻才现取 ⇒ 整首歌晚开。
-      const changedDur = d !== room.nextSongDuration;
-      if (changedDur) room.nextSongDuration = d;
-      // 下一首有多长知道了 ⇒ **它的段起点现在就能定**（ADR-0011）：
-      // 服务端是唯一定义起点的人（ADR-0001），客户端在副歌里就能按这个起点把下一首的片段取回来，
-      // 换歌那一刻直接出声（不用现取：现取在弱网下要 1~3 秒，开播那一刻是空的）。
-      // 三段都定：第一段（换歌就播）、第二段（开播 20 秒后换段）、第三段（再换一段）
-      //（ADR-0039：客户端要把三段都提前取回来 ⇒ 三个起点一次发下去）
-      // **已经定过就不改**：客户端可能已经按那个起点把字节取回来了 ⇒ 改了那份字节就白下了。
-      let changedStart = false;
-      if (!(room.nextSongStartAt > 0)) {
-        room.nextSongStartAt = randomStartSec(d);
-        room.nextSongNextStartAt = randomStartSec(d);
-        room.nextSongThirdStartAt = randomStartSec(d);
-        changedStart = true;
-      }
-      return { status: 200, body: { ok: true, duration: d }, changed: changedDur || changedStart };
-    }
-    return { status: 200, body: { ok: true, duration: d }, changed: false };
-  }
-  // **歌号对不上就不写**：报上来的是别的歌（换歌那一刻的旧上报、或下一首的长度）⇒
-  // 写进 `room.songDuration` 就把这一首的长度污染了，随机起点会选到错的一段。
-  // 不带歌号的旧上报（老页面）仍按原样收 —— 只有「带了歌号」才核对。
-  if (body?.song && body.song !== room.songId) {
-    return { status: 200, body: { ok: true, duration: room.songDuration || 0 }, changed: false };
-  }
-  if (d > 0 && d !== room.songDuration) {
-    const wasUnknown = !room.songDuration;
-    const wrongBy = wasUnknown ? 0 : Math.abs(d - room.songDuration);
-    // 之前那个长度是「估的」吗（ADR-0010：服务端 ffprobe 探出来的歌长是估计值，差几秒是常事）
-    const wasEstimated = !!room.songDurationEstimated;
-    room.songDuration = d;
-    room.songDurationEstimated = false;   // 客户端报上来的是精确值（整首解码出来的）
-    // 单排模式、开播前（倒计时里）：歌长一到就把这一首的段起点定好（ADR-0004）——
-    // 客户端趁倒计时把第一段取回来，开播那一刻就不用现取（现取在弱网下要 2~3 秒）。
-    if (room.mode === 'solo' && room.phase === 'starting') {
-      ctx.flow.prepareSoloSegments(room);
-      return { status: 200, body: { ok: true, duration: room.songDuration || 0 }, changed: true };
-    }
-    // 单排模式：刚才因为不知道多长只能从头放，现在知道了就换一个随机片段；
-    // 标签里的时长跟真实时长差得多（差 2 秒以上）也当作「刚知道」，重新选一段。
-    // **估出来的歌长不算**：那个长度本来就是探出来的，差几秒是常事 ——
-    // 换段会把正在猜的这一段换掉（音乐跳到歌的别处）⇒ 只把数字改对，起点留着。
-    if ((wasUnknown || wrongBy > 2) && !wasEstimated && room.mode === 'solo' && room.phase === 'guessing') ctx.flow.resegmentSolo(room);
-    return { status: 200, body: { ok: true, duration: room.songDuration || 0 }, changed: true };
-  }
-  return { status: 200, body: { ok: true, duration: room.songDuration || 0 }, changed: false };
 }
 
 // 单排模式：每首放几秒 —— 只在建房时定，进了房间谁也不能改。
