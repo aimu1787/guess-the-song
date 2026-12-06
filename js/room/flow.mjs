@@ -340,11 +340,14 @@ export function createFlow(ctx) {
     // 中途加入的人不在其中：他不欠这一首的账，他的到达不许把整轮倒计时推回起点。
     room.roundWaitIds = new Set([...room.players.values()].filter((p) => p.online).map((p) => p.id));
     // 定好大家一起开播的时刻：各端提前把音频加载好，到点同时出声
-    // 开局那 3 秒倒计时还没走完的话，等它走完再留出预加载的时间
+    // 开局那 3 秒倒计时还没走完的话，等它走完（服务端还要等人齐，见 ADR-0017 / ADR-0018）
     const baseAt = Math.max(now, room.countdownUntil || 0);
     // 开局那 3 秒倒计时就让它数完（这里别清零，清了页面上会一闪而过）；
-    // 数完再空 1 秒才出声：把前一首的副歌和这一首的片段在听感上分开
-    room.guessStartAt = baseAt + PLAY_GAP_MS;
+    // **数完就出声**（ADR-0037）：这里原来还留 1 秒（PLAY_GAP_MS），
+    // 用意是「听感上把前一首的副歌和这一首的片段分开」—— 代价是每次换歌都白等一秒
+    //（实测换歌到出声 1.26 秒，那 1 秒就是这么来的）。
+    // 现在：倒计时数完 → 服务端确认各端的音频都到位（ADR-0017 / ADR-0018）→ 立刻出声。
+    room.guessStartAt = baseAt;
     // 这一题的时长从「真正开播」那一刻算起（那几秒预加载不该吃掉玩家的时间）
     // —— 走房间自己的猜歌时长档位：长档 60 秒、中档 45 秒、短档 30 秒（ADR-0023；练习房也走它选的那一档）
     room.guessDeadline = room.guessStartAt + room.roundMs;
@@ -451,6 +454,8 @@ export function createFlow(ctx) {
     room.dur = durationFor(room, room.activeSide);
     room.phase = 'guessing';
     // 页面先切过来，空 1 秒再出声：前一首的副歌和这一首的片段听感上分得开
+    // （拍卖的这一秒还在：客户端要现取刚选定的起点那一段，得给它一点时间；
+    //  单排换歌已经不要这 1 秒了 —— ADR-0037：倒计时数完就出声）
     room.guessStartAt = now + PLAY_GAP_MS;
     room.guessDeadline = room.guessStartAt + GUESS_MS;
     addLog(room, `${room.sides[room.activeSide].name} 从 ${room.startAt} 秒开始，有 ${room.dur} 秒时间`);

@@ -20,6 +20,8 @@
  * 这一份的播放态（songKey / clearedSongId / preloadPendingId / audioReadyFor /
  * nextAudioReadyFor / prefetchedSongId / lastNextLoadTry / reportedLoadedFor）
  * 都是闭包里的实例变量，绝不落成模块级 let（阶段 1 踩过模块级游标跨文档串状态的坑）。
+ * （这三个「加载」游标只在本模块里用：从 ADR-0038 起它们不再对外暴露 —— 加载遮罩没了，
+ *   没人需要从外面问「这一首装好了吗」。）
  *
  * 顶层不碰 document / window / localStorage：
  * `node -e "import('./js/room-page/song.mjs')"` 只加载代码，不动页面。
@@ -1185,7 +1187,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // 服务端换歌前等的就是这一声（`onlineNextLoadedAll`）⇒ 早报 ⇒ 换歌那一刻不等人。
     p.then((r) => {
       if (r !== 'ok') return;
-      nextAudioReadyFor = s.nextSongId;    // 下一首的音频真在手里了（加载遮罩也是这句话）
+      nextAudioReadyFor = s.nextSongId;    // 下一首的音频真在手里了（下一首的第一段字节到手）
       reportLoaded(s.nextSongId, 'next');
       // 倒计时里欠着的「下一首准备好了」：字节到了 ⇒ 补上那一声（顺带把副歌起点也报出去）
       if (pendingConfirmSid === s.nextSongId && pendingConfirmSnap) {
@@ -1383,9 +1385,6 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // 这一首是不是「问过、没问到」（unknown）：问过没问到的那份 plan（{ clip:null, failed:true, why }），
     // 不是 unknown 就 null。副歌那一步靠它决定**要不要空等**（`js/room-page/chorus.mjs`）。
     clipUnknownFor: (songId) => { syncClipRoom(); return clipUnknown.get(songId) || null; },
-    get preloadPendingId() { return preloadPendingId; },
-    get audioReadyFor() { return audioReadyFor; },
-    get nextAudioReadyFor() { return nextAudioReadyFor; },
     // 这一首的副歌那一趟的状态（'queued' / 'ok' / 'skipped' / 'failed'）：
     // 'ok' = 取到了；'skipped' = 这一首压根没法预取（终态）；'failed' = 这一趟没成（退避后会再来）。
     get chorusQueueStatus() { return chorusQueue.status; },

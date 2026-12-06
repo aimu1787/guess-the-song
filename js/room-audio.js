@@ -84,8 +84,12 @@ export function createRoomAudio(opts) {
   async function preload(s) {
     if (!s || !s.songId) return false;
     const id = s.songId;
-    if (isLoaded(id)) return true;                 // 装好了就别再请求一次
+    // **先看「同一首是不是正在装」**（再看重不重下）：curId 在装之前就置上了，
+    // 所以正在装的时候 isLoaded(id) 也是 true —— 谁要是先查 isLoaded，
+    // 就会拿到一个假的「装好了」，接着 playSegmentAt 在音频还没装进播放器时出手
+    // ⇒ js/player.js 里那声就被丢了（换歌后第一段没声音就是这么来的）。
     if (inflight === id) return inflightP;         // 同一首正在装：等它，别重复请求
+    if (isLoaded(id)) return true;                 // 装好了就别再请求一次
     if (failedId && failedId !== id) { failedId = ''; failedWhy = ''; tries = 0; exhaustedId = ''; }  // 换歌了：上一首的事一笔勾销
     if (exhaustedId === id) return false;          // 已经试够次数：这一首不再发请求（请求数封顶）
     if (failedId === id) {

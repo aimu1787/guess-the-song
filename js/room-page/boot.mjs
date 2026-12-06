@@ -33,8 +33,7 @@ import { ssGet, ssSet, SS_ROOM, SS_PID, SS_SIDE, SS_SECRET, LS_NAME, LS_GUIDE_SE
 import { createToast } from './toast.mjs';
 import { renderChat as renderChatShared } from './chat.mjs';
 import { createCountdown } from './countdown.mjs';
-import { waitCanPlay as waitCanPlayShared, myNextReady as myNextReadyShared,
-         myAudioReadyFor as myAudioReadyForShared } from './audio-ready.mjs';
+import { waitCanPlay as waitCanPlayShared } from './audio-ready.mjs';
 import { createLog } from './log.mjs';
 import { createSoloGate, createBidGate } from './gate.mjs';
 import { createBidExtra, soloSide as soloSideShared } from './extra.mjs';
@@ -73,16 +72,10 @@ function createDavEnv(els) {
   return { env, isConfigured: () => configured, load };
 }
 
-/* 每一拍（250ms）要刷的计数遮罩：它还要问「这首歌 / 下一首准备好了没」——
- * 那是播放层的事（游标在 songRuntime 的闭包里），所以问 songRuntime，不在页面里再抄一遍。 */
-function createCountVeilUpdater({ els, sfx, countdown, getSong, audio }) {
-  return (s) => countdown.updateCountVeil(s, {
-    els, sfx,
-    isAudioReadyFor: (st) => myAudioReadyForShared(st, {
-      readyFor: getSong().audioReadyFor, preloadPendingId: getSong().preloadPendingId, audio,
-    }),
-    isNextReady: (st) => myNextReadyShared(st, { nextReadyFor: getSong().nextAudioReadyFor }),
-  });
+/* 每一拍（250ms）要刷的计数遮罩。
+ * 这层只数倒计时了（ADR-0037）：加载中不再问「准备好了没」，所以不用再问 songRuntime。 */
+function createCountVeilUpdater({ els, sfx, countdown }) {
+  return (s) => countdown.updateCountVeil(s, { els, sfx });
 }
 
 /* 两页共用的那组能力（wiring.mjs 要的那 20 件）：真身直接递进去，
@@ -288,7 +281,7 @@ export function bootSolo({ createPlayer } = {}) {
   //     逐句抄进聊天，结果是同一个猜歌结果记两遍（提交时一次、状态行又一次）。
   const renderChat = (s) => renderChatShared(s, { els, pid, withSide: false, toast });
   const playLogSfx = (s) => log.playLogSfx(s, { sfx, pid });
-  const updateCountVeil = createCountVeilUpdater({ els, sfx, countdown, getSong: () => songRuntime, audio });
+  const updateCountVeil = createCountVeilUpdater({ els, sfx, countdown });
 
   /* ---- 与房间通信：真身在 js/room-page/page.mjs（阶段 2a 建） ----
    * 服务层（HTTP + SSE）与状态容器都在那边；这里只留「这个页面怎么接上它」：
@@ -599,7 +592,7 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
   // 这三个适配闭包要递本页状态（我是谁 / 面板开着没有），所以留在这一页的装配里
   const renderChat = (s) => renderChatShared(s, { els, pid, withSide: true, toast });
   const playLogSfx = (s) => log.playLogSfx(s, { sfx, pid });
-  const updateCountVeil = createCountVeilUpdater({ els, sfx, countdown, getSong: () => songRuntime, audio });
+  const updateCountVeil = createCountVeilUpdater({ els, sfx, countdown });
 
   // 进房间：队伍以服务端给的为准（本地记的那支只是兜底）
   const enterRoom = (id, myPid, side, state, secret) => {
