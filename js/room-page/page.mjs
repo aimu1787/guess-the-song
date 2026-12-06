@@ -14,6 +14,16 @@
 import { createNet } from './net.mjs';
 import { stampClockSkew, clockSkewOf } from './clock.mjs';
 
+// 「这一局已经重新开起来了」的相位：见到它们就说明房间不在结算里 ⇒「回大厅等」的标记该清掉。
+// **'chorus' 与 'done' 不在里面**：单人局的结算就是停在副歌上（phase='chorus' + settled=true），
+// 拍卖局的结算停在 'done' —— 那两段时间里标记要留着（玩家点了「再来一局」，正在大厅里等别人）。
+//
+// 为什么不能只认 phase='lobby'：服务端在**同一个请求**里「复位回大厅」+「立刻开播」
+//（js/room/actions-play.mjs 的 ready 分支：resetForNext 之后紧接着 startGame），
+// 客户端只会收到一份 phase='starting' 的快照 ⇒ 靠 'lobby' 清标记就永远清不掉
+// ⇒ 页面停在大厅、歌曲已经在放（ADR-0041）。
+const FRESH_ROUND_PHASES = new Set(['lobby', 'starting', 'bidding', 'claiming', 'guessing']);
+
 export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
   const h = hooks;
   let st = null;            // 最近一次房间快照
@@ -49,7 +59,7 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     // 结算里选了「再来一局」就直接回大厅等：房间还停在 done，等大家都表完态才真正重开。
     // 刷新页面也能接上（myVote 会从快照里带回来），不用再盯着结算页。
     const rmVote = (s.rematch && s.rematch.myVote) || '';
-    if (s.phase === 'lobby') backToLobby = false;
+    if (FRESH_ROUND_PHASES.has(s.phase)) backToLobby = false;
     else if (rmVote === 'again' && isBackToLobby(s)) backToLobby = true;
     const showLobby = s.phase === 'lobby' || backToLobby;
     els.lobby.hidden = !showLobby;

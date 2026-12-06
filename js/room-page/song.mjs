@@ -108,6 +108,9 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 它同时是「这一首本局按 unknown 处理」的**唯一**记录（`clipUnknownFor` 读它）。
   const clipUnknown = new Map();
   const clipFallback = new Set(); // 这一首已经回落整首了（这一段切不出来过）：不再试片段
+  // 服务端**不认**的歌号（404）：那个号被退回曲库了、或房间已经不在。
+  // 整首也是同一个号 ⇒ 回落整首必然也 404 ⇒ 认出来就别再追它（ADR-0041）。
+  const clipGone = new Set();
   // 服务端**能不能切片**：这是**服务端进程级**的能力，不是某一首歌的事
   // （`server/clip.mjs` 的 `usable()` 只探一次 ffmpeg；探不到就一直探不到）。
   // 问任何一首的 ?info=1 都能学到 ⇒ 学到一次就一直用（换歌不用再问）。
@@ -1043,7 +1046,12 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // `headers` 用来标「这是预取」：服务端据此把预取排在正式取后面（ADR-0004 的并发规矩）。
   async function fetchSegmentBytes(url, headers) {
     const res = await fetch(url, headers ? { headers } : {});
-    if (!res || !res.ok) throw new Error(`clip ${res && res.status}`);
+    if (!res || !res.ok) {
+      // 状态码也带在错误上：404 有特别含义（服务端**不认这个歌号**）⇒ 调用方要分开处理。
+      const e = new Error(`clip ${res && res.status}`);
+      e.status = res ? res.status : 0;
+      throw e;
+    }
     const bytes = await res.arrayBuffer();     // 读掉：浏览器才把它留在 HTTP 缓存里
     const type = (res.headers && res.headers.get && res.headers.get('content-type')) || 'audio/mpeg';
     return { bytes, type };
@@ -1120,6 +1128,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         // 还没学到能力时**乐观按能切处理**：切不出来（400 / 502）由下面统一记 failed。
         // 已经学到「切不了」就别费劲了（预取会把整首拉下来，违反 G1「整首请求数 = 0」）。
         if (serverCanClip === false) { mark('failed'); return 'failed'; }
+        // 服务端不认这个歌号了 ⇒ 追它没有意义（必然 404），别再发请求（ADR-0041）。
+        if (songId && clipGone.has(songId)) { mark('failed'); return 'failed'; }
         const url = pl.clipSrcFor(audioBaseOf(s, songId), win.t, win.d);
         // 「这一首有多长」：认整首时要用它算上限（`looksLikeSegment`）。
         // 取**别的**歌（下一首）时传它自己的长度（`opts.totalSec`）—— 用这一首的长度会把上限算错。
@@ -1136,7 +1146,11 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         if (pl.rememberClipBytes) pl.rememberClipBytes(url, got.bytes);
         mark('ok');
         return 'ok';
-      } catch { /* 取不到：下面统一记 failed */ }
+      } catch (e) {
+        // 404 = 服务端不认这个歌号了 ⇒ 记下来，后面别再追（ADR-0041）。
+        if (e && e.status === 404 && songId) clipGone.add(songId);
+        /* 取不到：下面统一记 failed */
+      }
       mark('failed');
       return 'failed';
     })();
@@ -1211,6 +1225,12 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         // 以及「服务端把整首代理过来了」（`serverCanClip === false`：学到的事实）。
         // 「问不到」（超时 / 网络坏 / 500）是**不知道** ⇒ 乐观按片段装：切不出来由既有的
         // 502 → 整首降级兜住（`js/player.js` 对 mediaErr 真 reject ⇒ setExternalSong 抛 ⇒ 下面 catch 里改放整首）。
+        // 服务端**不认**这个歌号了（前面那一发已经 404）⇒ 这一首没法放：
+        // 整首用的是同一个号，必然也 404 ⇒ 别回落、也别再发请求（ADR-0041）。
+        if (s.songId && clipGone.has(s.songId)) {
+          console.info('[clip] 服务端不认这个歌号了，这一首没法放：', s.songId);
+          return;
+        }
         if (!s.songId || (plan && plan.clip === false) || serverCanClip === false || clipFallback.has(s.songId)) {
           // 降级一：这一首明确切不了（没歌号 / 服务端没 ffmpeg）→ 整首放
           // 为什么退回整首，写在同一行里（grep '[clip] 退回整首' 就能分清是哪一种）
@@ -1244,6 +1264,13 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
               await pl.setExternalSong({ ...song, total: knownTotal, src: url }, { clip: win });
             }
           } catch (e) {
+            // 404 = 服务端**不认这个歌号**了（那个号被退回曲库、或房间已经不在）：
+            // 整首也是同一个号 ⇒ 回落整首必然也 404 ⇒ 别回落、也别重试（ADR-0041）。
+            if (e && e.status === 404) {
+              console.info('[clip] 服务端不认这个歌号了，不回落整首：', s.songId);
+              if (s.songId) clipGone.add(s.songId);
+              return;
+            }
             // 降级二：这一段切不出来（400 / 502）→ 回落整首，**只回落这一次**
             console.info('[clip] 这一段切不出来，改放整首：', s.songId, String((e && e.message) || e));
             clipFallback.add(s.songId);
