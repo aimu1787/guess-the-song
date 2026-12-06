@@ -126,17 +126,17 @@ async function runRevealThenCountdown({
     nextSongId: 's2', nextSongDuration: planTotal,
   };
 
-  const reveal1 = { ...base, nextSongAt: 0, nextSongStartAt: 0, nextSongNextStartAt: 0 };
+  const reveal1 = { ...base, nextSongAt: 0, nextSongStartAt: 0, nextSongNextStartAt: 0, nextSongThirdStartAt: 0 };
   log.state = reveal1;
   rt.syncPlayback(reveal1, null);
   await settle();
 
-  const reveal2 = { ...base, nextSongAt: 0, nextSongStartAt, nextSongNextStartAt };
+  const reveal2 = { ...base, nextSongAt: 0, nextSongStartAt, nextSongNextStartAt, nextSongThirdStartAt: 33 };
   log.state = reveal2;
   rt.syncPlayback(reveal2, reveal1);
   await settle();
 
-  const countdown = { ...base, nextSongAt: now + 3000, nextSongStartAt, nextSongNextStartAt };
+  const countdown = { ...base, nextSongAt: now + 3000, nextSongStartAt, nextSongNextStartAt, nextSongThirdStartAt: 33 };
   log.state = countdown;
   rt.syncPlayback(countdown, reveal2);
   await settle();
@@ -327,19 +327,63 @@ describe('ADR-0036 · 下一首的请求顺序（用户要的那条线）', () =
     assert.ok(at.loaded < at.seg2, `第二段排在「加载好」之后（它 20 秒后才用得上），实际：${tl}`);
   });
 
-  // 换歌倒计时里：先「准备好了」，再报副歌起点
-  test('换歌倒计时里：「准备好了」→ 副歌起点', async () => {
+  // 服务端**已经**知道下一首的段起点时（上一轮就定好的）：歌长仍要排在第一段之前
+  // （用户要的那条线：?info=1 → /duration → 第 1 段 → 已加载 → 第 2 段 → …）
+  test('服务端已经知道段起点：歌长仍然排在第一段之前', async () => {
+    const { log } = await runChorus({ nextSongStartAt: 155 });
+
+    const info = log.timeline.findIndex((e) => e.kind === 'get' && e.url.includes('song=s2') && e.url.includes('info=1'));
+    const duration = log.timeline.findIndex((e) => e.kind === 'post' && e.path.endsWith('/duration'));
+    const seg1 = log.timeline.findIndex((e) => e.kind === 'get' && e.url.includes('t=155&d=3'));
+    const tl = JSON.stringify(log.timeline);
+    assert.ok(info >= 0 && duration >= 0 && seg1 >= 0, `这几个请求都该有，实际：${tl}`);
+    assert.ok(info < duration, `先问信息再报歌长，实际：${tl}`);
+    assert.ok(duration < seg1, `歌长要先报（服务端据此定起点），再取第一段，实际：${tl}`);
+  });
+
+  // 换歌倒计时里：只报副歌起点，**不再**多报一声「准备好了」（ADR-0039）
+  test('换歌倒计时里：只报副歌起点，不再多报一声「准备好了」', async () => {
     const { log } = await runRevealThenCountdown();
 
-    // 倒计时里那一声是**最后**一声「准备好了」（揭底后那一声在前）
-    const loadedIdx = log.timeline
-      .map((e, i) => (e.kind === 'post' && e.path.endsWith('/loaded') && e.body && e.body.song === 's2' ? i : -1))
+    const posts = log.timeline.filter((e) => e.kind === 'post');
+    const chorusAt = posts.findIndex((e) => e.path.endsWith('/chorus'));
+    assert.ok(chorusAt >= 0, `副歌起点该报（倒计时里），实际：${JSON.stringify(posts)}`);
+    // 「准备好了」只有流水线那四声（第 1 段 / 第 2 段 / 第 3 段 / 副歌）
+    const seg1Loaded = posts
+      .map((e, i) => (e.path.endsWith('/loaded') && e.body && e.body.part === 'seg1' ? i : -1))
       .filter((i) => i >= 0);
-    const loadedAt = loadedIdx.length ? loadedIdx[loadedIdx.length - 1] : -1;
-    const chorusAt = log.timeline.findIndex((e) => e.kind === 'post' && e.path.endsWith('/chorus'));
-    assert.ok(chorusAt >= 0, `副歌起点该报（倒计时里），实际：${JSON.stringify(log.timeline)}`);
-    assert.equal(loadedIdx.length, 2, `下一首该有两声「准备好了」（揭底后一声 + 倒计时里一声），实际：${JSON.stringify(log.timeline)}`);
-    assert.ok(loadedAt < chorusAt, `「准备好了」该排在副歌起点前面，实际：${JSON.stringify(log.timeline)}`);
+    assert.equal(seg1Loaded.length, 1, `第 1 段只该有流水线那一声（倒计时里不再多报），实际：${JSON.stringify(posts)}`);
+    // 倒计时里那一段里没有新的「准备好了」（副歌起点之后不再有 /loaded）
+    const afterChorus = posts.slice(chorusAt + 1).filter((e) => e.path.endsWith('/loaded'));
+    assert.deepEqual(afterChorus, [], `副歌起点之后不该再报「加载好」，实际：${JSON.stringify(afterChorus)}`);
+  });
+
+  // ADR-0039：揭底之后，下一首的四块资源按同一条顺序取，每取完一块报一声「加载好」
+  test('揭底之后：第 1 段 → 第 2 段 → 第 3 段 → 副歌，每取完一块报一声「加载好」（带 part）', async () => {
+    const { log } = await runRevealThenCountdown();
+
+    // 取的顺序（服务端定的起点：155 / 77 / 33，副歌窗口 99）
+    const at = (frag) => log.timeline.findIndex((e) => e.kind === 'get' && e.url.includes(frag));
+    const seg1 = at('song=s2&t=155&d=3');
+    const seg2 = at('song=s2&t=77&d=3');
+    const seg3 = at('song=s2&t=33&d=3');
+    const chorus = at('song=s2&t=99&d=46');
+    const tl = JSON.stringify(log.timeline);
+    assert.ok(seg1 >= 0 && seg2 >= 0 && seg3 >= 0 && chorus >= 0, `四块都该取，实际：${tl}`);
+    assert.ok(seg1 < seg2 && seg2 < seg3 && seg3 < chorus, `顺序该是「第 1 段 → 第 2 段 → 第 3 段 → 副歌」，实际：${tl}`);
+
+    // 每取完一块报一声「加载好」（带 part）
+    const parts = log.timeline
+      .filter((e) => e.kind === 'post' && e.path.endsWith('/loaded'))
+      .map((e) => e.body && e.body.part);
+    assert.deepEqual(
+      parts.filter((p) => p !== 'seg1'),
+      ['seg2', 'seg3', 'chorus'],
+      `第 2 段 / 第 3 段 / 副歌各该报一声「加载好」，实际：${JSON.stringify(parts)}`,
+    );
+    // 而且每一声都排在它那块字节到手**之后**
+    const loaded2 = log.timeline.findIndex((e) => e.kind === 'post' && e.path.endsWith('/loaded') && e.body && e.body.part === 'seg2');
+    assert.ok(loaded2 > seg2, `「加载好」该在字节到手之后报，实际：${tl}`);
   });
 
   test('字节还没到手：不许说「准备好了」（说了服务端就换过去，而这一页是哑的）', async () => {

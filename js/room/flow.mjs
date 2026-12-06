@@ -16,7 +16,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import {
-  addLog, addChat, clampInt, clock, durationFor, isPractice, nameKey, newSecret, other, randomStartSec, seatOfSecret, solversOf, segmentCount,
+  addLog, addChat, clampInt, clock, durationFor, isPractice, nameKey, newSecret, other, randomStartSec, seatOfSecret, solversOf, segmentCount, dropParts,
 } from './state.mjs';
 // 重开一局（ADR-0035）：「谁该被移出房间」的判定在 restart.mjs，动作在本模块
 import { nonVoterIds } from './restart.mjs';
@@ -185,10 +185,11 @@ export function createFlow(ctx) {
     room.playerTimes.delete(pid);
     room.sides[p.side].members = room.sides[p.side].members.filter((x) => x !== pid);
     room.ready.delete(pid);
-    room.loaded.delete(pid);       // 都走了还留着「已加载」会卡住下一首
     // 走掉的人不再算「表态过」（ADR-0035）：他占着「本局玩家」的名额不放，
     // 大厅里的「已表态 N/M」也会把他算进 N 里 —— 两边对不上。
     room.rematch.delete(pid);
+    room.loadedParts.delete(pid);   // 都走了还留着「已加载」会卡住下一首
+    room.nextLoadedParts.delete(pid);
     // 走掉的人不该继续占着「该谁定起点」
     if (room.claimTurnId === pid) room.claimTurnId = '';
     const res = room.clients.get(pid);
@@ -283,6 +284,15 @@ export function createFlow(ctx) {
     return randomStartSec(room.songDuration);
   }
 
+  // 第三段（再下一段）的歌内起点（ADR-0039）：三段起点**一起定、一起下发**。
+  //   null = 没有第三段；0 = 待定（歌长还不知道）；其它 = 起点（秒）。
+  // 为什么提前定：客户端要按同一条流水线把三段都取回来（ADR-0039）⇒ 三个起点得一次发下去，
+  // 免得它分两次等（第二段、第三段的起点晚到 ⇒ 那两段取不回来）。
+  function thirdSegmentStart(room) {
+    if ((room.segmentIndex || 0) + 2 >= segmentCount(room)) return null;   // 没有第三段
+    return randomStartSec(room.songDuration);
+  }
+
   // 开播前就把这一首的段起点定好（ADR-0004）：
   // 客户端要能在倒计时（'starting'）里把**第一段**也取回来。
   // 老做法是 `beginSoloGuessing()` 在开局那一刻才抽第一段的起点 ⇒ 客户端直到 60s
@@ -301,12 +311,14 @@ export function createFlow(ctx) {
       room.dur = room.soloDur;
       // 第二段：备好的就用备好的；没备好（那时候歌长还没问出来）就现在定
       room.nextStartAt = prepared.nextStartAt > 0 ? prepared.nextStartAt : nextSegmentStart(room);
+      // 第三段（ADR-0039）：一样，备好的就用备好的
+      room.thirdStartAt = (prepared.thirdStartAt > 0) ? prepared.thirdStartAt : thirdSegmentStart(room);
       addLog(room, `这一首从 ${clock(room.startAt)} 开始（开播前就能把片段取好）`);
       return true;
     }
     if (!room.songDuration) {
       // 歌长还不知道：第一段和下一段的起点都待定（0 —— 不是「没有下一段」）
-      if (!room.startAt) room.nextStartAt = 0;
+      if (!room.startAt) { room.nextStartAt = 0; room.thirdStartAt = 0; }
       return false;         // 等 `/duration` 报上来再来一次
     }
     if (room.startAt > 0) return false;         // 已经定过了（客户端可能已经按它预取过，别改）
@@ -317,6 +329,8 @@ export function createFlow(ctx) {
     room.dur = room.soloDur;
     // 第二段一起定好：客户端在倒计时里两段都取，开播与第一次换段都不用等
     room.nextStartAt = nextSegmentStart(room);
+    // 第三段也一起定好（ADR-0039）：客户端要把三段都提前取回来
+    room.thirdStartAt = thirdSegmentStart(room);
     addLog(room, `这一首从 ${clock(sec)} 开始（开播前就能把片段取好）`);
     return true;
   }
@@ -366,8 +380,11 @@ export function createFlow(ctx) {
     // 「待定」（0）而歌长现在知道了 ⇒ 重抽；歌长还不知道 ⇒ 仍是 0（待定，不是「没有下一段」）
     if (room.songDuration) {
       if (!(room.nextStartAt > 0)) room.nextStartAt = nextSegmentStart(room);
+      // 第三段（ADR-0039）：待定（0）而歌长现在知道了 ⇒ 重抽；没有第三段（null）就还是 null
+      if (room.thirdStartAt === 0) room.thirdStartAt = thirdSegmentStart(room);
     } else {
       room.nextStartAt = 0;
+      room.thirdStartAt = 0;
     }
     addLog(room, `第 1 段：从 ${clock(sec)} 开始，每人 ${room.dur} 秒（一题 ${Math.round(room.roundMs / 1000)} 秒）`);
     if (!room.songDuration) addLog(room, '还不知道这首歌有多长，先从头放（长度读出来以后会换一段）');
@@ -387,8 +404,13 @@ export function createFlow(ctx) {
     // 这一段从哪开始：用开始时就定好的那个（0 = 起点待定 ⇒ 从头放；null = 不该发生，兜底重随机）
     const pre = room.nextStartAt;
     room.startAt = (pre === null || pre === undefined) ? randomStartSec(room.songDuration) : pre;
-    // 下一段的起点接着提前定好
-    room.nextStartAt = nextSegmentStart(room);
+    // 下一段的起点接着提前定好（ADR-0039：三段起点一起定 ⇒ 下一段就是「再下一段」那份）
+    const third = room.thirdStartAt;
+    room.nextStartAt = (third === null || third === undefined || third === 0)
+      ? nextSegmentStart(room)
+      : third;
+    // 再下一段：一题三段 ⇒ 换到第二段之后就没有了（null = 没有）
+    room.thirdStartAt = null;
     const left = Math.max(0, Math.round((room.guessDeadline - room.segmentAt) / 1000));
     addLog(room, `第 ${room.segmentIndex + 1} 段：换成从 ${clock(room.startAt)} 开始，每人 ${room.dur} 秒（还剩 ${left} 秒）`);
     return { changed: false };     // 4a-返工：SPEC:310 契约——这一支原来没有 save(room) → 恒 false（落盘由 tick 那一支自己记账）
@@ -405,6 +427,8 @@ export function createFlow(ctx) {
     // 这一段的起点换了，下一段的也得跟着重算（ADR-0001）：
     // 客户端是按快照里的 nextStartAt 预取的，起点变了就得重新预取
     room.nextStartAt = nextSegmentStart(room);
+    // 第三段同理（ADR-0039）
+    room.thirdStartAt = thirdSegmentStart(room);
     addLog(room, `歌长读出来了，换成从 ${clock(sec)} 开始`);
     return { changed: false };      // 4a-返工：SPEC:310 契约——这一支原来没有 save(room) → 恒 false（落盘由调用方自己记账）
   }

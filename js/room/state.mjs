@@ -130,7 +130,7 @@ export function songReadyAll(room) {
   const online = [...room.players.values()].filter((p) => p.online);
   if (!online.length) return false;
   // 欠这一首的账的人 = 在这一首里的人
-  const inSong = online.filter((p) => room.loaded.has(p.id));
+  const inSong = online.filter((p) => hasPart(room, 'cur', p.id, 'seg1'));
   // 没人欠这一首的账（房里的人都是中途进来的）⇒ 不用等，直接换歌
   if (!inSong.length) return true;
   return inSong.every((p) => room.ready.has(p.id));
@@ -140,7 +140,7 @@ export function songReadyAll(room) {
 export function onlineLoadedAll(room) {
   const online = [...room.players.values()].filter((p) => p.online);
   if (!online.length) return false;
-  return online.every((p) => room.loaded.has(p.id));
+  return online.every((p) => hasPart(room, 'cur', p.id, 'seg1'));
 }
 
 // 这一轮「该等的人」：**开播那一刻在房里、在线的人**（ADR-0018）。
@@ -160,15 +160,76 @@ export function roundWaiters(room) {
 export function onlineNextLoadedAll(room) {
   const online = [...room.players.values()].filter((p) => p.online);
   if (!online.length) return false;
-  return online.every((p) => room.nextLoaded.has(p.id));
+  return online.every((p) => hasPart(room, 'next', p.id, 'seg1'));
 }
 
 // 还没加载完的人（写进提示里）
 export function loadingNames(room) {
   return [...room.players.values()]
-    .filter((p) => p.online && !room.loaded.has(p.id))
+    .filter((p) => p.online && !hasPart(room, 'cur', p.id, 'seg1'))
     .map((p) => p.name)
     .join('、');
+}
+
+/* ================= 「哪一块加载好了」（ADR-0039） =================
+   房间里记的是**每个人哪些块到手了**（seg1 / seg2 / seg3 / chorus），
+   不是「谁加载好了」—— 四块都记：客户端流水线每取完一块就报一声（ADR-0039），
+   服务端把它记下来 ⇒ 房间随时说得清「每个人走到哪一步了」。
+   但**门只认第 1 段**（换歌那一刻要播的就是它；第 2 段 20 秒后、第 3 段 40 秒后、
+   副歌片段 45 秒后才用得上 ⇒ 等它们等于白等）。
+   role：'cur' = 当前这一首，'next' = 下一首（副歌里预取的那一首）。 */
+export function partsOf(room, role) {
+  return role === 'next' ? room.nextLoadedParts : room.loadedParts;
+}
+
+// 这个人这块到手了没有
+export function hasPart(room, role, pid, part = 'seg1') {
+  const s = partsOf(room, role).get(pid);
+  return !!(s && s.has(part));
+}
+
+// 记一笔「这块到手了」；返回 true = 房间的样子变了（要落盘、要广播）
+export function markPart(room, role, pid, part) {
+  const m = partsOf(room, role);
+  let s = m.get(pid);
+  if (!s) { s = new Set(); m.set(pid, s); }
+  if (s.has(part)) return false;
+  s.add(part);
+  return true;
+}
+
+export function clearParts(room, role) {
+  partsOf(room, role).clear();
+}
+
+// 这个人走了 ⇒ 他的「哪一块好了」全清（留着会卡住下一首）
+export function dropParts(room, pid) {
+  room.loadedParts.delete(pid);
+  room.nextLoadedParts.delete(pid);
+}
+
+// 报过第 1 段的人（这一首里的人 / 门等的那批人）
+export function seg1Ids(room, role) {
+  const out = new Set();
+  for (const [pid, parts] of partsOf(room, role)) if (parts.has('seg1')) out.add(pid);
+  return out;
+}
+
+export function seg1Count(room, role) {
+  let n = 0;
+  for (const parts of partsOf(room, role).values()) if (parts.has('seg1')) n += 1;
+  return n;
+}
+
+// 给快照看的一眼版：{ pid: ['seg1', 'seg2'] }
+export function partsView(room, role) {
+  // 按流水线的顺序排（seg1 → seg2 → seg3 → chorus），不按字母序 —— 人看的是进度。
+  const ORDER = ['seg1', 'seg2', 'seg3', 'chorus'];
+  const out = {};
+  for (const [pid, parts] of partsOf(room, role)) {
+    out[pid] = ORDER.filter((p) => parts.has(p));
+  }
+  return out;
 }
 
 /* 歌名能不能公开：副歌之后公开，调试房一直公开。
@@ -332,7 +393,7 @@ export function makeRoom(opts = {}) {
     //   0 = 还没定（下一首的歌长还不知道：客户端还没问，或问了没问出来）。
     nextSongStartAt: 0,
     nextSongNextStartAt: 0,  // 下一首的第二段起点（同样 0 = 还没定）
-    nextLoaded: new Set(),   // 副歌里已经把下一首的音频取到本机的人
+    nextLoadedParts: new Map(),   // 副歌里已经把下一首的音频取到本机的人（按块记，ADR-0039）
     awaitingLoad: false,     // 换下一首的 3 秒数完了，但还有人的音频没取完：先停在副歌等他们
     awaitingLoadSince: 0,    // 从什么时候开始等的（等太久就先换过去）
     settleAt: 0,             // 单排最后一首猜完了：3 秒后弹结算（页面还留在副歌，副歌接着循环）
@@ -363,7 +424,7 @@ export function makeRoom(opts = {}) {
     replay: null,            // 最近一次重播：{seq, at, start, len}
     giveUps: new Set(),       // 这一轮点了「放弃」的人（单排过半就收工、拍卖本队过半就把猜歌权交出去）
     ready: new Set(),
-    loaded: new Set(),        // 已经把这个房间当前这首歌加载好的玩家（都加载完才许进下一首）
+    loadedParts: new Map(),    // 已经把这个房间当前这首歌加载好的玩家（按块记，ADR-0039）
     // 这一轮该等的人（pid 集合）：开播那一刻在房里、在线的人（ADR-0018）。
     // 房间在等的就是他们的音频；中途加入的人不在其中（他不欠这一首的账）。
     roundWaitIds: new Set(),

@@ -1,12 +1,4 @@
-/* 房间快照：把房间状态压成给客户端看的那一份。
- *
- * 语句整段从 js/room.mjs 搬过来（只去掉了嵌套缩进）：字段名、键序、语义一个字没改。
- * snapshot(room, pid) 属于冻结面，键集合是冻结面（见 js/room/SPEC.md「## 不变量」第 1 条）。
- *
- * 快照要用的三个纯 helper（captainOf / standingsOf / rematchOf）已归位到 js/room/state.mjs，
- * 本模块改成从那里导入，不再自带实现。
- */
-import { captainOf, standingsOf, rematchOf, isLastSong, isRevealed } from './state.mjs';
+import { captainOf, standingsOf, rematchOf, isLastSong, isRevealed, hasPart, seg1Count, partsView } from './state.mjs';
 
 export function snapshot(room, pid = '') {
   const side = (id) => ({
@@ -68,6 +60,8 @@ export function snapshot(room, pid = '') {
     // 0 = 还没定（下一首的歌长还不知道）
     nextSongStartAt: room.nextSongStartAt || 0,
     nextSongNextStartAt: room.nextSongNextStartAt || 0,
+    // 下一首的第三段起点（ADR-0039：三段起点一起定、一起下发）
+    nextSongThirdStartAt: room.nextSongThirdStartAt || 0,
     countdownDone: !!room.countdownDone,
     dur: room.dur,
     claimDeadline: room.claimDeadline,
@@ -81,14 +75,20 @@ export function snapshot(room, pid = '') {
     nextSegmentAt: room.nextSegmentAt || 0, // 下一段什么时候换（服务器时钟）
     // 下一段的歌内起点（服务端提前定好，ADR-0001）：null = 没有下一段；0 = 起点待定（歌长还不知道）
     nextStartAt: room.nextStartAt ?? null,
+    // 第三段（再下一段）的歌内起点（ADR-0039）：null = 没有第三段；0 = 待定
+    thirdStartAt: room.thirdStartAt ?? null,
     roundMs: room.roundMs,           // 单排模式一首的竞猜总时长（跟着房间的猜歌时长档位走）
     solved: room.solved,
     failedAll: room.failedAll,
     readyCount: room.ready.size,      playerCount: room.players.size,
-    loadedCount: room.loaded.size,     // 在线的人里有几个已经加载好这一首
-    iLoaded: !!pid && room.loaded.has(pid),
-    iLoadedNext: !!pid && room.nextLoaded.has(pid),
-    nextLoadedCount: room.nextLoaded.size,
+    loadedCount: seg1Count(room, 'cur'),   // 有几个人已经把这一首的**第 1 段**取到手
+    iLoaded: !!pid && hasPart(room, 'cur', pid, 'seg1'),
+    iLoadedNext: !!pid && hasPart(room, 'next', pid, 'seg1'),
+    nextLoadedCount: seg1Count(room, 'next'),
+    // 每个人哪些块到手了（ADR-0039）：{ pid: ['seg1', 'seg2'] }。
+    // 四块都记（seg1 / seg2 / seg3 / chorus），门只认 seg1 —— 这份是给房间里看得见的。
+    parts: partsView(room, 'cur'),
+    nextParts: partsView(room, 'next'),
     awaitingLoad: !!room.awaitingLoad,   // 换下一首的倒计时数完了，正等着大家把音频取完
     settleAt: room.settleAt || 0,        // 单排最后一首：几秒后弹结算
     settled: !!room.settled,             // 结算已经弹出来（页面留在副歌）

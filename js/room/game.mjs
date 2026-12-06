@@ -4,8 +4,7 @@
  * 选歌族经 ctx.songs 取（不许跨模块 import 形成环）；
  * 纯 helper 从 js/room/state.mjs import；本模块顶层零副作用、零模块级可变状态。
  */
-import { addLog, canStart, clampInt, isLastSong } from './state.mjs';
-// 表态窗口（ADR-0035）：歌用完了 ⇒ 结算浮层出来，30 秒内选「再来一局」或「离开房间」
+import { addLog, canStart, clampInt, isLastSong, clearParts } from './state.mjs';
 import { openWindow } from './restart.mjs';
 import { BID_WINDOW_MS, COUNTDOWN_MS, SOLO_START_WAIT_MS } from '../room-protocol.mjs';
 
@@ -83,12 +82,13 @@ export function createGame(ctx) {
   // 副歌结束：清掉准备/加载标记，接着放下一首（歌用完了就进结算）
   async function advanceToNextSong(room, now) {
     // 副歌里已经把这个「下一首」取到本机的人：换过去以后就是「这一首加载好」，
-    // 不用再让他们报一遍（客户端按歌去重，同一个歌号不会报第二次）
+    // 不用再让他们报一遍（客户端按歌去重，同一个歌号不会报第二次）。
+    // 带过去的是**哪几块**（ADR-0039：四块都记）⇒ 换过去以后这一首的「谁走到哪一步」也接得上。
     const preparedRel = room.nextSongRel;
-    const carried = preparedRel ? new Set(room.nextLoaded) : new Set();
+    const carried = preparedRel ? new Map(room.nextLoadedParts) : new Map();
     room.ready.clear();
-    room.loaded.clear();
-    room.nextLoaded.clear();
+    clearParts(room, 'cur');
+    clearParts(room, 'next');
     room.awaitingLoad = false;
     room.awaitingLoadSince = 0;
     room.nextSongAt = 0;
@@ -148,7 +148,7 @@ export function createGame(ctx) {
       // （`onlineNextLoadedAll`）⇒ 带过去的人手里**确实有**那一段 ⇒ 不会有人迟到。
       // 而且不带过去的话，开播门（`onlineLoadedAll`）还得等各端在换歌之后重新报一遍
       // 「这一首加载好了」⇒ 整整晚一个来回（实测约 0.6 秒）⇒ 整首歌都迟开。
-      for (const id of carried) room.loaded.add(id);
+      for (const [id, parts] of carried) room.loadedParts.set(id, new Set(parts));
     }
   }
 

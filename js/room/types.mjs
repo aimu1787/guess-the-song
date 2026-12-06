@@ -47,10 +47,10 @@
  *   playerScores / playerTimes / solvedCount / nowPoints / rematch / songIndex / songId / songKey / songs / songTitle /
  *   leftScores（已离场的人留下的分：键 = 玩家身份，ADR-0032）/
  *   songArtist / songDuration / chorusAt / chorusBySong / usedSongs / round / bidTurn /
- *   bidDeadline / countdownUntil / nextSongAt / nextSongId / nextSongDuration / nextLoaded /
+ *   bidDeadline / countdownUntil / nextSongAt / nextSongId / nextSongDuration / nextLoadedParts /
  *   awaitingLoad / settleAt / settled / lastBidder / winner / activeSide / transferred / startAt /
  *   dur / claimDeadline / claimTurnId / claimTurnName / guessDeadline / startDeadline /
- *   replaySeq / replayAt / replayStart / replayLen / failedAll / giveUps / ready / loaded / sid / nameOrder / debug
+ *   replaySeq / replayAt / replayStart / replayLen / failedAll / giveUps / ready / loadedParts / sid / nameOrder / debug
  */
 /**
  * 跨模块共享的可变状态（冻结面第 5 条：只能经 ctx 注入，禁止模块级可变状态）。

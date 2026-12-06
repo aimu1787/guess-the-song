@@ -10,7 +10,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { normText, splitName } from '../util.js';
-import { addLog, randomStartSec } from './state.mjs';
+import { addLog, clearParts, randomStartSec } from './state.mjs';
 
 // 抽歌门槛：短于这个秒数的歌不抽。
 // 45 秒的副歌要整段装得下：= js/chorus-core.js:9 的 CHORUS_LEN（45）+ 1。
@@ -72,6 +72,7 @@ export function createSongs(ctx) {
     room.nextSongDuration = 0;
     room.nextSongStartAt = 0;          // 下一首的段起点（ADR-0011）：这一首有多长才知道
     room.nextSongNextStartAt = 0;
+    room.nextSongThirdStartAt = 0;     // 第三段起点（ADR-0039：三段一起定、一起下发）
     // 顺手在**后台**读这一首的歌长（ADR-0011）：读到了就能把下一首的段起点定好，
     // 客户端在副歌里就能按它把下一首的片段取回来 ⇒ 换歌那一刻直接出声（不用现取）。
     // 这里必须同步（调用点在时钟里，不能 await）⇒ 读回来之后由时钟 tick 认出脏标志 ⇒ 落盘 + 推快照。
@@ -119,6 +120,9 @@ export function createSongs(ctx) {
     if (!(room.nextSongStartAt > 0)) {
       room.nextSongStartAt = randomStartSec(sec);
       room.nextSongNextStartAt = randomStartSec(sec);
+      // 第三段也一起定（ADR-0039）：客户端要把三段都提前取回来 ⇒ 三个起点一次发下去，
+      // 免得它分两次等（第二段、第三段的起点晚到 ⇒ 那两段取不回来）。
+      room.nextSongThirdStartAt = randomStartSec(sec);
     }
     room.nextSongMetaDirty = true;   // 时钟 tick 认出它 ⇒ 落盘 + 推快照
   }
@@ -140,11 +144,13 @@ export function createSongs(ctx) {
     // 副歌里就定好的段起点（ADR-0011）：客户端按它预取过字节 ⇒ 换过去时沿用，别重抽（换了那份字节就白下了）
     const preparedStartAt = room.nextSongStartAt || 0;
     const preparedNextStartAt = room.nextSongNextStartAt || 0;
+    const preparedThirdStartAt = room.nextSongThirdStartAt || 0;
     room.nextSongRel = '';
     room.nextSongId = '';
     room.nextSongDuration = 0;
     room.nextSongStartAt = 0;
     room.nextSongNextStartAt = 0;
+    room.nextSongThirdStartAt = 0;
     // 抽歌 + 读歌长：抽到不足 MIN_SONG_SEC 的歌就把它退回曲库、换一首重抽。
     // 读的次数有界（MAX_PICK_TRIES）：缓存里已经知道太短的候选不花这一次读；
     // 读不到时长 = 未知 → 直接放行；库里的候选全是短歌时认下一首、照常开局（绝不让房间卡成 done）。
@@ -189,7 +195,7 @@ export function createSongs(ctx) {
       }
       dropCandidate();
     }
-    room.loaded.clear();   // 新的一首：重新等人报告「我加载好了」
+    clearParts(room, 'cur');   // 新的一首：重新等人报告「我加载好了」
     room.songId = sid;
     room.songKey = ctx.songKeyFor(rel);   // 稳定的缓存键（同一个文件永远是同一个）
     room.songTitle = '';
@@ -237,7 +243,7 @@ export function createSongs(ctx) {
     // 备好的段起点（ADR-0011）：交给调用方（flow.prepareSoloSegments）落进这一首 ——
     // 只有「抽到的还是准备好的那一首」才算数（换过歌的话客户端预取的是另一首的字节）。
     const prepared = (rel === preparedRel && preparedStartAt > 0)
-      ? { startAt: preparedStartAt, nextStartAt: preparedNextStartAt }
+      ? { startAt: preparedStartAt, nextStartAt: preparedNextStartAt, thirdStartAt: preparedThirdStartAt }
       : null;
     return { rel, sid, changed: false, prepared };   // 3c-4：这一支没落盘 → changed = false
   }

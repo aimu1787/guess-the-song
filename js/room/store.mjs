@@ -8,7 +8,7 @@
  * 顶层零副作用、零模块级可变状态：Map/Set/let 一律待在工厂体内。
  */
 import { randomBytes } from 'node:crypto';
-import { addLog, clampInt, restoreTempo } from './state.mjs';
+import { addLog, clampInt, clearParts, restoreTempo } from './state.mjs';
 
 export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
   function broadcast(room) {
@@ -147,7 +147,8 @@ export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
       room.log = Array.isArray(rec.log) ? rec.log : [];
       room.phase = 'lobby';
       room.ready.clear();
-      room.loaded.clear();
+      clearParts(room, 'cur');
+      clearParts(room, 'next');
 
       // 重新连一次曲库：sid 是进程里的句柄，重启就没了
       if (rec.davCfg || hasDefault()) {

@@ -12,7 +12,7 @@
  * 本模块顶层零副作用、零模块级可变状态。
  */
 import {
-  addLog, onlineLoadedAll, onlineNextLoadedAll, other, songReadyAll, isLastSong, isPractice, segmentCount,
+  addLog, onlineLoadedAll, onlineNextLoadedAll, other, songReadyAll, isLastSong, isPractice, segmentCount, hasPart,
 } from './state.mjs';
 import {
   AWAIT_LOAD_MS, BID_WINDOW_MS, CLAIM_MS, COUNTDOWN_MS, MAX_ROUNDS,
@@ -166,7 +166,7 @@ export function createClock(ctx) {
             room.awaitingLoad = true;
             room.awaitingLoadSince = now;
             const who = [...room.players.values()]
-              .filter((p) => p.online && !room.nextLoaded.has(p.id))
+              .filter((p) => p.online && !hasPart(room, 'next', p.id, 'seg1'))
               .map((p) => p.name)
               .join('、');
             addLog(room, `等 ${who || '大家'} 把下一首取下来再换歌`);

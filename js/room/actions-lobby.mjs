@@ -144,12 +144,14 @@ async function duration(ctx, room, msg) {
       // 下一首有多长知道了 ⇒ **它的段起点现在就能定**（ADR-0011）：
       // 服务端是唯一定义起点的人（ADR-0001），客户端在副歌里就能按这个起点把下一首的片段取回来，
       // 换歌那一刻直接出声（不用现取：现取在弱网下要 1~3 秒，开播那一刻是空的）。
-      // 两段都定：第一段（换歌就播）和第二段（开播 20 秒后换段）。
+      // 三段都定：第一段（换歌就播）、第二段（开播 20 秒后换段）、第三段（再换一段）
+      //（ADR-0039：客户端要把三段都提前取回来 ⇒ 三个起点一次发下去）
       // **已经定过就不改**：客户端可能已经按那个起点把字节取回来了 ⇒ 改了那份字节就白下了。
       let changedStart = false;
       if (!(room.nextSongStartAt > 0)) {
         room.nextSongStartAt = randomStartSec(d);
         room.nextSongNextStartAt = randomStartSec(d);
+        room.nextSongThirdStartAt = randomStartSec(d);
         changedStart = true;
       }
       return { status: 200, body: { ok: true, duration: d }, changed: changedDur || changedStart };
