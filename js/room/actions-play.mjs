@@ -11,7 +11,9 @@
 // 收敛的是「调用点数量」，不是写盘内容：原来会写盘的每一支，收敛后仍然写盘一次。
 // 本模块顶层零副作用、零模块级可变状态：有状态的东西（落盘 / 广播 / 快照 / 域函数）一律经 ctx 拿；
 // 纯 helper（addLog / addChat / canStart）直接从 js/room/state.mjs import。
-import { addLog, addChat, canStart, isPractice } from './state.mjs';
+import { addLog, addChat, canStart, isPractice, isRevealed } from './state.mjs';
+// 脱敏（ADR-0026）：说出去的话里命中的**歌名**换成方块 —— 纯函数，在写入之前做。
+import { maskText } from './mask.mjs';
 // judgeGuess 还住在 js/room.mjs（22 名再导出面之一，`export function` 是函数声明 → 提升，
 // 循环 import 安全）；搬过来会让本模块超 300 行，所以只 import 不搬。
 import { judgeGuess } from '../room.mjs';
@@ -24,6 +26,13 @@ export function createPlayActions(ctx) {
   // 装配顺序（SPEC）：ctx → songs → flow → game → actions-*，所以这里 ctx.flow / ctx.game 已就位。
   if (!ctx || !ctx.flow || !ctx.game) throw new Error('createPlayActions: ctx 未装配');
   return { guess, ready, songs, chat, state, chorus, rematch, debug };
+}
+
+// 脱敏（ADR-0026）：歌名还压着才遮 —— 揭底之后歌名本来就公开了，再遮是白遮。
+// 遮不遮用揭底那把尺（isRevealed），跟快照共用一份（各写一份必然漂移）。
+function maskIfHidden(room, text) {
+  if (isRevealed(room)) return { text: String(text || ''), hit: false };
+  return maskText(text, room.songTitle, room.songArtist);
 }
 
 // 抢答：单排模式大家一起猜（先答对的分高），拍卖模式只有有猜歌权的那一队能答。
@@ -46,8 +55,10 @@ async function guess(ctx, room, msg) {
     if (!ok0) {
       // 猜错也只留一行：房间日志里用危险色说清楚「谁猜了什么、不对」
       // 带上是谁猜的（`by`）：别人那边要弹一条危险色的提示条，自己那边就不用再弹给自己
-      addLog(room, `${player.name} 猜「${text0}」，不对`, 'err', player.id);
-      return { status: 200, body: { ok: true, correct: false, state: ctx.snapshot(room, pid) }, changed: true };
+      // 「xxx」是**脱敏后**的（ADR-0026）：判定拿原文比，脱敏只作用于给别人看的文字
+      const masked = maskIfHidden(room, text0);
+      addLog(room, `${player.name} 猜「${masked.text}」，不对`, 'err', player.id);
+      return { status: 200, body: { ok: true, correct: false, state: ctx.snapshot(room, pid), masked: masked.hit }, changed: true };
     }
     // 计分按「猜对用时」分档（ADR-0014 · GTS-11）：用时 = 判定答对这一刻 − 这一题的开播时刻。
     // 同一题里谁先答对谁用时短 ⇒ 分数高；晚答的人照样有分（末档 1 分），不比不比。
@@ -98,8 +109,10 @@ async function guess(ctx, room, msg) {
     addLog(room, `${player.name} 猜对了《${room.songTitle}》，${room.sides[player.side].name} +${points} 分`, 'ok');
     return { status: 200, body: { ok: true, correct: true, points, state: ctx.snapshot(room, pid) }, changed: true };
   }
-  addLog(room, `${player.name} 猜「${text}」，不对`, 'err', player.id);
-  return { status: 200, body: { ok: true, correct: false, state: ctx.snapshot(room, pid) }, changed: true };
+  // 猜错那行里的猜测文字是**脱敏后**的（ADR-0026）
+  const masked = maskIfHidden(room, text);
+  addLog(room, `${player.name} 猜「${masked.text}」，不对`, 'err', player.id);
+  return { status: 200, body: { ok: true, correct: false, state: ctx.snapshot(room, pid), masked: masked.hit }, changed: true };
 }
 
 // 「准备」：大厅里点一下算准备（大家都准备好了就开局），副歌里点一下算「进入下一首」。
@@ -176,9 +189,13 @@ async function songs(ctx, room, msg) {
 async function chat(ctx, room, msg) {
   const { pid, player, body } = msg;
   if (!player) return { status: 400, body: { error: '你不在这个房间里' }, changed: false };
-  const sent = addChat(room, pid, body?.text);
+  // 消息进房间之前先脱敏（ADR-0026）：命中歌名的那一段换成方块 ——
+  // 写进 room.chat 的、广播给每个人的、写进 SQLite 的，是同一份脱敏版
+  const masked = maskIfHidden(room, body?.text);
+  const sent = addChat(room, pid, masked.text);
   if (!sent) return { status: 400, body: { error: '说点什么吧' }, changed: false };
-  return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: true };
+  // masked 标记只出现在**回应**里（不是快照字段，键集合照旧冻结）：页面据此给写的人弹一句提示
+  return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid), masked: masked.hit }, changed: true };
 }
 
 // 纯查询：拉一次房间状态。

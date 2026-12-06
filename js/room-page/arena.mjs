@@ -40,6 +40,7 @@ import { setTip } from '../tips.mjs';
 // 上的「下一首」键看的是同一份口径（ADR-0021）
 import { roomMembers as sharedRoomMembers, onlineOnly } from './members.mjs';
 import { readyInfo } from './ready-action.mjs';
+import { MASK_HINT } from './toast.mjs';
 
 // 两页合起来的相位表（各页只会出现自己那几个相位；拍卖页「选起点」那句另写）
 const PHASE_NAMES = {
@@ -305,6 +306,9 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
       toast.showToast(`「${text}」不对，再想想`, { els, tone: 'err' });
       const sfx = h.getSfx ? h.getSfx() : null;
       if (sfx) sfx.error();   // 猜错只给自己听（别人的界面不该响）
+      // 服务端把这句话脱敏了（命中歌名）⇒ 另给本人一句提示（ADR-0026）。
+      // 提示条只有一行 ⇒ 这一句盖掉上面那句「不对，再想想」（那句还写在状态行里）
+      if (r.masked) toast.showToast(MASK_HINT, { els, tone: 'warn' });
     }
     h.renderChat(state());
   }

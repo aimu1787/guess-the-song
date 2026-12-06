@@ -31,7 +31,7 @@
 | 0023 | 猜歌时长是三档；练习模式不再是档位，是一个标记 | `0023-guess-duration-tiers-and-practice-as-a-flag.md` |
 | 0024 | 两套主题、一层 token；浅色是暖阳金黄 | `0024-sunny-light-theme-and-one-token-set.md` |
 | 0025 | 单机页的播放键是「暂停 / 继续」，不是「停掉这一段」 | `0025-single-player-play-button-is-pause-resume.md` |
-| 0026 | 聊天与猜错日志里的歌名，由服务端脱敏（预留：`gts-25-chat-mask` 分支，未合入主干） | `0026-server-masks-song-titles-in-chat.md` |
+| 0026 | 聊天与猜错日志里的歌名，由服务端脱敏 | `0026-server-masks-song-titles-in-chat.md` |
 | 0027 | 版本号与更新记录的事实源在仓库里 | `0027-version-and-changelog-source-of-truth.md` |
 | 0028 | 座位跟浏览器身份走：一个浏览器在一个房间里只有一个座位 | `0028-one-seat-per-browser-identity.md` |
 | 0029 | 一个房间里不许有两个同名玩家：撞名就拒，服务端说了算 | `0029-player-names-are-unique-per-room.md` |

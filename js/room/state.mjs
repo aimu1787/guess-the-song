@@ -171,6 +171,16 @@ export function loadingNames(room) {
     .join('、');
 }
 
+/* 歌名能不能公开：副歌之后公开，调试房一直公开。
+ *
+ * 这把尺只有一把：快照（歌名能不能下发，js/room/snapshot.mjs）与脱敏
+ * （说出去的话要不要遮，js/room/mask.mjs）都用它（ADR-0026）。
+ * 各写一份必然漂移 —— 快照放宽了、脱敏没跟上，就等于漏。
+ */
+export function isRevealed(room) {
+  return room.phase === 'chorus' || room.phase === 'done' || !!room.debug;
+}
+
 export function addLog(room, text, cls, by, quiet) {
   // cls：'ok' 成功色 / 'err' 危险色（聊天框里照着上色，猜对猜错一眼分得出来）
   //      'ready' / 'cancel' 是准备、取消准备的「只出声」标记（跟着快照广播给整个房间）

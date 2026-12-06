@@ -105,6 +105,8 @@ function createWiringHooks({ els, page, arena, chorus, toast, sfx, renderChat,
     openCorrection: roomCorrection.openCorrection,
     syncToastBottom: () => toast.syncToastBottom({ els }),
     pushLocalLine: (text, cls) => toast.pushLocalLine(text, cls),
+    // 服务端说这句话被脱敏了（命中歌名）⇒ 给写的人自己弹一句提示（ADR-0026）
+    showToast: (text, tone) => toast.showToast(text, { els, tone }),
     renderChat,
     getRoomId,
     getPid,

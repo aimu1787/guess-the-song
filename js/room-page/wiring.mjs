@@ -26,6 +26,7 @@
  */
 import { ssSet, SS_ROOM, SS_PID } from './storage.mjs';
 import { isHotkey } from '../hotkeys.mjs';
+import { MASK_HINT } from './toast.mjs';
 
 /**
  * 焦点是不是在这块面板里（玩家正在它的输入框里打字）。
@@ -296,6 +297,9 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     } else {
       input.value = '';
       els.lobbyErr.textContent = '';
+      // 服务端把这句话脱敏了（命中歌名）⇒ 给写的人自己弹一句提示（ADR-0026）
+      // 聊天框里所有人看到的都是同一份脱敏版，包括写的人自己
+      if (r.masked) h.showToast(MASK_HINT, 'warn');
     }
   });
 

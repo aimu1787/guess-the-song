@@ -6,7 +6,7 @@
  * 快照要用的三个纯 helper（captainOf / standingsOf / rematchOf）已归位到 js/room/state.mjs，
  * 本模块改成从那里导入，不再自带实现。
  */
-import { captainOf, standingsOf, rematchOf, isLastSong } from './state.mjs';
+import { captainOf, standingsOf, rematchOf, isLastSong, isRevealed } from './state.mjs';
 
 export function snapshot(room, pid = '') {
   const side = (id) => ({
@@ -25,7 +25,8 @@ export function snapshot(room, pid = '') {
   });
   // 歌名只在揭底之后才发出去：猜歌的时候前端拿不到答案（不然开控制台就作弊了）
   // 歌名只在揭底的时候下发（猜出来，或者两队都没猜出来）
-  const reveal = room.phase === 'chorus' || room.phase === 'done' || room.debug;
+  // 「揭底」这把尺跟脱敏共用（isRevealed，js/room/state.mjs）：各写一份必然漂移（ADR-0026）
+  const reveal = isRevealed(room);
   return {
     id: room.id,
     phase: room.phase,
