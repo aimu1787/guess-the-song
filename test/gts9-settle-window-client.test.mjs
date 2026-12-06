@@ -46,9 +46,6 @@ function mkEls() {
     settleCols: mkText(),
     btnRematch: mkText(),
     btnQuitGame: mkText(),
-    settleNote: mkText(),
-    settleCount: mkText(),
-    lobbyCount: mkText(),
   };
 }
 
@@ -86,35 +83,34 @@ function settleSnap(over = {}) {
     playerScores: [],
     sides: { solo: { name: '所有人', members: [member(), member({ id: 'pB', name: '乙' })] } },
     rematch: { myVote: 'again', again: 1, quit: 0, waiting: 1, total: 2 },
-    rematchDeadline: 1_700_000_030_000,
+    rematchDeadline: Date.now() + 30_000,
     ...over,
   };
 }
 
 describe('GTS-9 · ADR-0035：结算页的表态窗口（客户端）', () => {
-  test('倒计时：结算页写「多少秒后自动离开房间」，大厅写「多少秒后没表态的人会被移出」', () => {
+  test('倒计时：写在结算浮层的「离开房间」按钮上，不另起一行字', () => {
     const els = mkEls();
     const arena = mkArena(els);
     const s = settleSnap();
+    const dl = s.rematchDeadline;
 
-    arena.tickExtra({ state: s, left: false, now: 1_700_000_000_000 });
-    assert.equal(els.settleCount.textContent, '⭕ 30 秒后自动离开房间');
-    assert.equal(els.lobbyCount.textContent, '⭕ 30 秒后没表态的人会被移出房间');
+    arena.tickExtra({ state: s, left: false, now: dl - 30_000 });
+    assert.equal(els.btnQuitGame.textContent, '离开房间（30 秒）');
 
-    arena.tickExtra({ state: s, left: false, now: 1_700_000_012_000 });
-    assert.equal(els.settleCount.textContent, '⭕ 18 秒后自动离开房间', '倒计时在走');
+    arena.tickExtra({ state: s, left: false, now: dl - 18_000 });
+    assert.equal(els.btnQuitGame.textContent, '离开房间（18 秒）', '倒计时在走');
   });
 
-  test('没有窗口（房间不在结算阶段）：两处都不写倒计时', () => {
+  test('没有窗口（房间不在结算阶段）：按钮上就写「离开房间」', () => {
     const els = mkEls();
     const arena = mkArena(els);
 
-    arena.tickExtra({ state: settleSnap({ phase: 'lobby', rematchDeadline: 0 }), left: false, now: 1_700_000_000_000 });
-    assert.equal(els.settleCount.textContent, '');
-    assert.equal(els.lobbyCount.textContent, '');
+    arena.tickExtra({ state: settleSnap({ phase: 'lobby', rematchDeadline: 0 }), left: false, now: Date.now() });
+    assert.equal(els.btnQuitGame.textContent, '离开房间');
   });
 
-  test('大厅的「准备」键：表了态的人能按，没表态的人按不了', () => {
+  test('大厅的「准备」键：表了态的人能按，回大厅就是普通大厅那套话', () => {
     const els = mkEls();
     const arena = mkArena(els, { pid: 'pA' });
 
@@ -122,7 +118,8 @@ describe('GTS-9 · ADR-0035：结算页的表态窗口（客户端）', () => {
     arena.renderLobby(settleSnap());
     assert.equal(els.btnReady.disabled, false, '本局玩家能按「准备」');
     assert.equal(els.btnReady.textContent, '准备');
-    assert.match(els.readyLine.textContent, /本局的人都准备好了就重开/, '要说清楚按下去会怎样');
+    assert.match(els.readyLine.textContent, /大家都点「准备」就开始/, '回大厅就按普通大厅那套话');
+    assert.doesNotMatch(els.readyLine.textContent, /本局的人都准备好了就重开/, '不再另起一套说法');
 
     // 我没表态 ⇒ 我不在这一局里 ⇒ 按不了（键上写着在等什么）
     const els2 = mkEls();
@@ -142,15 +139,13 @@ describe('GTS-9 · ADR-0035：结算页的表态窗口（客户端）', () => {
     assert.match(els.readyLine.textContent, /大家都点「准备」就开始/);
   });
 
-  test('结算浮层：按钮叫「离开房间」，说明写清「再来一局」是参加下一局', () => {
+  test('结算浮层：按钮叫「离开房间（还剩几秒）」，底下不再写说明行', () => {
     const els = mkEls();
     const arena = mkArena(els);
 
     arena.renderSettle(settleSnap());
-    assert.equal(els.btnQuitGame.textContent, '离开房间');
+    assert.match(els.btnQuitGame.textContent, /^离开房间（\d+ 秒）$/, '按钮上带着倒计时');
     assert.equal(els.btnRematch.textContent, '已选择再来一局 ✓');
     assert.equal(els.btnRematch.disabled, true, '表过态的那颗不许再改');
-    assert.match(els.settleNote.textContent, /再来一局.*参加下一局/, '说明要讲清「再来一局」是什么意思');
-    assert.match(els.settleNote.textContent, /离开房间.*直接退出/, '说明要讲清「离开房间」是什么意思');
   });
 });

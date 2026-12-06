@@ -124,25 +124,20 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     // 结算阶段（房间还没重开）：本局玩家（选了「再来一局」的人）能点「准备」，
     // 其他人还在结算页等着表态（ADR-0035）
     const rm = s.rematch || { again: 0, quit: 0 };
-    const voted = (rm.again || 0) + (rm.quit || 0);
     const inNext = rm.myVote === 'again';      // 我选了「再来一局」＝ 我在下一局里
     const waitingVotes = s.phase !== 'lobby';
-    els.btnReady.textContent = waitingVotes
-      ? (inNext ? (iAmReady ? '已准备 ✓' : '准备') : '等其他人表态')
+    // 表了态回到大厅以后，就是普通大厅：键还是「准备」，话也是普通大厅那套
+    //   （不另起一套「你选了再来一局…」的说法 —— 那种话像还有别的步骤，其实没有，ADR-0035）
+    els.btnReady.textContent = waitingVotes && !inNext
+      ? '等其他人表态'
       : (iAmReady ? '已准备 ✓' : '准备');
     els.btnReady.disabled = waitingVotes && !inNext;
-    setTip(els.btnReady, waitingVotes
-      ? (inNext
-        ? '你选了「再来一局」：本局的人都准备好了就重开'
-        : '房间还在结算页，等本局的人都表态完')
+    setTip(els.btnReady, waitingVotes && !inNext
+      ? '房间还在结算页，等本局的人都表态完'
       : (view.lobbyReadyTitle ? view.lobbyReadyTitle(s, { iAmReady }) : ''));
     // 人不够（一个人 / 一队没人）：点了准备也只是等
     const blocker = view.lobbyBlocker ? view.lobbyBlocker(s, { allNum, readyNum }) : null;
-    els.readyLine.textContent = waitingVotes
-      ? (inNext
-        ? `你选了「再来一局」，本局的人都准备好了就重开（已表态 ${voted}/${allNum} 人）`
-        : `等其他人表态…（已表态 ${voted}/${allNum} 人）`)
-      : (blocker || `已准备 ${readyNum}/${allNum} 人${readyNum >= allNum ? ' —— 马上开始' : '，大家都点「准备」就开始'}`);
+    els.readyLine.textContent = blocker || `已准备 ${readyNum}/${allNum} 人${readyNum >= allNum ? ' —— 马上开始' : '，大家都点「准备」就开始'}`;
     els.readyLine.classList.toggle('on', readyNum > 0);
     // 歌曲数和每首播放时长只在建房时设定，房里谁都不能改，大家看的都是同一行字
     els.songCountView.textContent = view.lobbySongCount ? view.lobbySongCount(s) : '';
@@ -255,6 +250,17 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     }
   }
 
+  // 结算浮层上「离开房间」按钮的文案：带着还剩几秒（「离开房间（12 秒）」）
+  //   —— 不再单起一行字说「⭕ N 秒后自动离开房间」（GTS-9 追加：并到按钮上）
+  // 倒计时每 250ms 走一格 ⇒ 文案得随时能重算，所以 renderSettle 和 tickExtra 都调它
+  function quitLabel(s, now) {
+    const rm = s.rematch || {};
+    if (rm.myVote === 'quit') return '已选择离开房间 ✓';
+    const dl = s.rematchDeadline || 0;
+    if (!dl || !now) return '离开房间';
+    return `离开房间（${Math.max(0, Math.ceil((dl - now) / 1000))} 秒）`;
+  }
+
   // 结算浮层：两页的表格结构一样（几个队框 + 几列排名），内容从 view 拿
   function renderSettle(s) {
     const st = view.settle ? view.settle(s) : null;
@@ -273,9 +279,8 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     els.btnRematch.disabled = rm.myVote === 'again';
     els.btnRematch.textContent = rm.myVote === 'again' ? '已选择再来一局 ✓' : '再来一局';
     els.btnQuitGame.disabled = rm.myVote === 'quit';
-    els.btnQuitGame.textContent = rm.myVote === 'quit' ? '已选择离开房间 ✓' : '离开房间';
-    // 结算弹窗底下只留一句说明（分数、名次上面那个表已经写清楚了）
-    els.settleNote.textContent = '「再来一局」＝参加下一局（回大厅再点一次「准备」）；「离开房间」＝直接退出这个房间。';
+    // 按钮上带着倒计时（口径跟页面其它地方一样：服务端时钟）
+    els.btnQuitGame.textContent = quitLabel(s, Date.now() + clockSkewOf(s));
   }
 
   function settleRows(col) {
@@ -385,12 +390,8 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
   // 计数遮罩、段徽标、副歌看门狗、下一首的预取……两页一样；拍卖页多的两段走 hook
   function tickExtra({ state: s, left, now }) {
     if (h.updateCountVeil) h.updateCountVeil(s);
-    // 表态窗口的倒计时（ADR-0035）：结算页与大厅里都要看得见还剩几秒
-    //   —— 结算页上是「多少秒后自动离开房间」，大厅里是「多少秒后没表态的人会被移出」
-    const dl = s.rematchDeadline || 0;
-    const leftSec = dl ? Math.max(0, Math.ceil((dl - now) / 1000)) : 0;
-    if (els.settleCount) els.settleCount.textContent = dl ? `⭕ ${leftSec} 秒后自动离开房间` : '';
-    if (els.lobbyCount) els.lobbyCount.textContent = dl ? `⭕ ${leftSec} 秒后没表态的人会被移出房间` : '';
+    // 表态窗口的倒计时（ADR-0035）：不单起一行字，写在结算浮层的「离开房间」按钮上
+    if (els.btnQuitGame) els.btnQuitGame.textContent = quitLabel(s, now);
     if (song) song.syncDurBadge(s);
     if (chorus) chorus.syncChorusVolume(s);
     if (song) song.syncEraBadge(s);

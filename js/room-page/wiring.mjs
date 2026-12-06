@@ -265,7 +265,11 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
       els.lobbyErr.textContent = r.error || '操作失败';
       return;
     }
-    if (r.waiting) els.lobbyErr.textContent = `都准备好了，但${r.waiting}${v.waitingTail || ''}`;
+    // 结算窗口里服务端会回一句「等本局的人都准备好」——那句话不再单独显示：
+    //   上面那行「已准备 N/M 人」已经说清楚了，再写一遍是噪音（GTS-9 追加）
+    if (r.waiting && !(r.state && r.state.phase !== 'lobby')) {
+      els.lobbyErr.textContent = `都准备好了，但${r.waiting}${v.waitingTail || ''}`;
+    }
   });
 
   // 一局几首歌（拍卖页建房时设定；改完立刻夹回 1..50）

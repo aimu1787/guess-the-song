@@ -229,11 +229,6 @@
   .settle-actions button{ padding:10px 20px; border-radius:999px; border:1px solid var(--ring); background:var(--surface-row); color:var(--ink); font:inherit; font-weight:600; cursor:pointer; }
   .settle-actions button.primary{ background:linear-gradient(180deg,var(--accent-fill-hi),var(--accent-fill)); color:var(--on-accent); border-color:transparent; }
   .settle-actions button:disabled{ opacity:.5; cursor:default; }
-  .settle-note{ margin:12px 0 0; text-align:center; font-size:12.5px; opacity:.75; }
-  /* 表态倒计时：结算页上的「30 秒后自动离开房间」和大厅里的「30 秒后没表态的人会被移出」（ADR-0035） */
-  .settle-count, .lobby-count{ margin:10px 0 0; text-align:center; font-size:13px; font-weight:600; color:var(--warn); }
-  .lobby-count{ margin:0 0 10px; }
-  .settle-count:empty, .lobby-count:empty{ display:none; }
   /* 副歌的「进入下一首」居中放，下面那行「几/几人已进入」跟着居中 */
   .readyrow{ display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; }
   .readyrow .rdystate{ text-align:center; }
