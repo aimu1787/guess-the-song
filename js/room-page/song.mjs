@@ -121,9 +121,19 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 就不是这个顺序了）；② 降级服务器（切不了，任何片段地址都代理整首）：两条路同时打过去
   // ⇒ 整首被下两遍。
   let currentFetch = Promise.resolve();
-  // 「下一段预取」的在途 Promise（ADR-0011）：下一首的片段要排在这一首自己的下一段之后
-  // ⇒ 得记住它才能串起来。
-  let lastNextSegmentP = Promise.resolve();
+  // 每首歌一条串行链（ADR-0039）：同一首歌的四块按「第 1 段 → 第 2 段 → 第 3 段 → 副歌」取，
+  // **别的歌不参与排队**。
+  //
+  // 为什么不是一条全局链（ADR-0011 那句「下一首排在这一首的下一段之后」已被 ADR-0039 取代）：
+  // 一条全局链会把下一首的第 1 段排在当前这一首的**副歌片段**（46 秒 ≈ 745KB）后面
+  // ⇒ 换歌那道门（服务端只认下一首的第 1 段，`onlineNextLoadedAll`）就被那一大块拖住
+  // ⇒ 「等副歌加载完才换歌」。实测（慢网下）：全局链里下一首的第 1 段比当前这一首的
+  // 副歌片段**晚 600ms**才开始取 ⇒ 门就晚 600ms 才被喂到。
+  //
+  // 键是「角色 + 歌号」：换歌之后同一首歌会同时占两个角色（刚才是「下一首」、现在是「当前这一首」）
+  // ⇒ 两个角色各走各的链，换歌那一刻不用等另一条链的尾巴
+  // （字节是同一份，`segPrefetches` 按「歌号+窗口」去重 ⇒ 不会下两遍）。
+  const songChains = new Map();   // '角色|歌号' → 这条链的尾巴（在途的那一趟）
   // 换房 ⇒ 上面那两张表里的记录全是**上一个房间**的（歌号可能撞号）⇒ 连带作废。
   // 这正是「本局不重问、下一局/换房再问」里「换房再问」的落点：不清表的话，
   // 新房撞上同一首歌号时会命中上一房的 unknown ⇒ 这一局永远不重问。
@@ -360,10 +370,15 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   const PIPE_RETRY_MS = 2000;   // 退避：快照每 400ms 一份，不退避就是每份都重取一趟
   const pipes = { cur: null, next: null };
 
-  // 排到全局串行链上（ADR-0010 的顺序契约）：链上排在前面的先取完。
-  function enqueueChain(task) {
-    const p = lastNextSegmentP.catch(() => {}).then(task);
-    lastNextSegmentP = p.catch(() => {});
+  // 排到**这一条**链上（ADR-0039）：链上排在前面的先取完 ⇒ 同一首歌的四块按顺序取；
+  // 别的歌不在这儿排队（下一首不用等当前这一首的副歌片段）。
+  function enqueueChain(key, task) {
+    const prev = songChains.get(key) || Promise.resolve();
+    const p = prev.catch(() => {}).then(task);
+    const tail = p.catch(() => {});
+    songChains.set(key, tail);
+    // 链空了就把这一条记录删掉（歌一首接一首地换，这张表不能一直长）
+    tail.then(() => { if (songChains.get(key) === tail) songChains.delete(key); });
     return p;
   }
 
@@ -427,7 +442,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     st.busy = true;
     st.at = Date.now();
     const total = Math.round(Number(kind === 'cur' ? s.songDuration : s.nextSongDuration) || 0);
-    const p = enqueueChain(() => (part === 'chorus'
+    const p = enqueueChain(`${kind}|${songId}`, () => (part === 'chorus'
       ? prefetchChorusClipOf(s, songId, kind === 'cur' ? s.songDuration : s.nextSongDuration)
       : prefetchSegmentFor(s, songId, win, segKey(songId, win), { totalSec: total })));
     p.then((r) => {

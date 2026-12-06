@@ -16,7 +16,7 @@
 | 0008 | 两端时钟的差量一次就固定住 | `0008-fix-the-clock-skew-once.md` |
 | 0009 | 客户端不等切片信息就取片段 | `0009-dont-wait-for-clip-info.md` |
 | 0010 | 服务端自己拿歌长；副歌片段在下一段取完之后就取 | `0010-server-knows-song-length-and-fetch-chorus-after-next.md` |
-| 0011 | 副歌里就把下一首取好；换歌时沿用备好的起点 | `0011-fetch-the-next-song-during-the-chorus.md` |
+| 0011 | 副歌里就把下一首取好；换歌时沿用备好的起点（**它的「顺序契约补一条」已被 ADR-0039 取代**） | `0011-fetch-the-next-song-during-the-chorus.md` |
 | 0012 | 提前进副歌：下一段的承诺要作废 | `0012-retract-next-segment-on-early-chorus.md` |
 | 0013 | 页面地址不带 .html 后缀 | `0013-url-without-html-extension.md` |
 | 0014 | 计分按猜对用时分档 | `0014-score-by-guess-time.md` |
