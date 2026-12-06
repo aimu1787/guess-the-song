@@ -26,7 +26,11 @@ export async function readBodySafely(res) {
   }
 }
 // 某些 NAS 的 TLS 握手不稳（第一次连会被掐掉），失败就重试几次。单次请求：只给「等响应头」设超时，响应头到了之后就让它慢慢流（音频不能中途被掐）
-export async function fetchUpstream(url, init = {}, timeoutMs = 25000) {
+//
+// 超时定 5 秒：曲库在局域网里，等它回一个响应头不该超过 5 秒 —— 慢 NAS 上再等下去
+// 只会把「抽歌」「读歌长」这些关键路径拖成一分钟起步（用户实测：25 秒一次太长了）。
+// 5 秒也只掐「等响应头」：头到了之后音频可以慢慢流（掐在半路最难受）。
+export async function fetchUpstream(url, init = {}, timeoutMs = 5000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new Error('请求超时')), timeoutMs);
   try {
@@ -38,14 +42,19 @@ export async function fetchUpstream(url, init = {}, timeoutMs = 25000) {
     throw e;
   }
 }
-export async function fetchRetry(url, init = {}, tries = 6) {
+// 重试 3 次：单次 5 秒 × 3 次 ⇒ 最坏约 17 秒（含退避）。
+// 原来 6 次 × 25 秒 ≈ 165 秒，抽歌时房间要干等那么久；现在失败得快，报错也比用户先看到。
+// 「TLS 几十秒后自愈」那条路基本走不到了（每次都被 5 秒掐断）—— 宁可早点失败。
+// timeoutMs 可以单独放宽给「读整首歌」那种大请求（切片分析要用）：超时掐的是「等第一个字节」，
+// 头到了之后正文可以慢慢流。
+export async function fetchRetry(url, init = {}, tries = 3, timeoutMs = 5000) {
   let last;
   for (let i = 0; i < tries; i++) {
     try {
-      return await fetchUpstream(url, init);
+      return await fetchUpstream(url, init, timeoutMs);
     } catch (e) {
       last = e;
-      // 上游的 TLS 握手偶尔会被掐断（几十秒后自愈），这种错误值得多等一会儿
+      // 上游的 TLS 握手偶尔会被掐断，这种错误值得再等一会儿（退避比单次超时更重要）
       const tls = /TLS|socket disconnected|handshake|ECONNRESET/i.test(e?.cause?.message || e?.message || '');
       const wait = 700 * (i + 1) + (tls ? 2000 : 0);
       if (i < tries - 1) await new Promise((r) => setTimeout(r, wait));
@@ -129,11 +138,12 @@ export async function proxyDav(req, res, sess, rel, url) {
 
 const AUDIO_RE = /\.(mp3|m4a|m4b|flac|ogg|oga|opus|wav|aac|wma|ape|aiff|alac)$/i;
 const COVER_NAMES = ['cover.jpg', 'folder.jpg', 'front.jpg', 'album.jpg'];
-// 读一段字节（Range）
-export async function davRead(sess, rel, range) {
+// 读一段字节（Range）。timeoutMs：等第一个字节的上限；读整首歌（切片分析）要放宽一点 ——
+// NAS 转起来慢一点就掐掉的话，切片直接失败、退回「整首播放」那条路。
+export async function davRead(sess, rel, range, timeoutMs = 5000) {
   const headers = { authorization: basicAuth(sess.user, sess.pass) };
   if (range) headers.range = range;
-  const res = await fetchRetry(sess.base + encodeRel(rel), { headers });
+  const res = await fetchRetry(sess.base + encodeRel(rel), { headers }, 3, timeoutMs);
   if (!res.ok && res.status !== 206) throw new Error(`读取失败（${res.status}）`);
   return new Uint8Array(await readBodySafely(res));
 }

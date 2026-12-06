@@ -378,7 +378,9 @@ async function cutClip(file, rel, t, d, sess, prefetch) {
     job = (async () => {
       await takeClipJob(prefetch);
       try {
-        const src = Buffer.from(await davRead(sess, rel));
+        // 整首读进来才切：NAS 慢一点（等第一个字节超过 5 秒）就掐掉的话，切片直接失败、
+        // 客户端退回「整首播放」那条路（没有片段可取）。这里放宽到 20 秒（跟 SPEC 里「读文件头 20s」一个口径）。
+        const src = Buffer.from(await davRead(sess, rel, '', 20000));
         const out = await ffmpegClip(src, t, d);
         if (out.length < CLIP_MIN_BYTES) throw new Error(`切不出这一段：ffmpeg 只吐了 ${out.length} 字节（低于下限 ${CLIP_MIN_BYTES}，没有音频帧）`);
         // 字节上限：超了就是「切不出来」（502），**不许**静默截断（`server/SPEC.md` 的「缓存」一节的 CLIP_MAX_BYTES）。

@@ -93,6 +93,7 @@ tags: [http, static-whitelist, dav-proxy]
 - **重试与退避**：上游 TLS 握手可能被间歇性掐断（`Client network socket disconnected before secure TLS connection was established`，几十秒后自愈，curl 也会失败）—— 代理退避重试、页面提示重试，属于外部环境问题。`serve.mjs` 的 `/dav` 代理曾因上游连接被掐断（`UND_ERR_SOCKET`）触发未捕获的流错误把整个服务挂掉；现在流与响应都挂 error 监听，掐断只让那一个请求失败。
 - **自签证书的 NAS**：`DAV_INSECURE=1` 跳过 WebDAV 上游证书校验（家用 NAS 用 IP / 名字访问时必需）；默认不开。
 - **网络请求都要有超时**（`AbortSignal.timeout`）：读文件头 20s、列目录 20s、取封面 20s、写回封面 60s、建会话 60s。NAS 卡住时宁可报错重试，也不要页面一直转。
+- **WebDAV 上游请求：单次 5 秒、重试 3 次**（`server/dav-proxy.mjs` 的 `fetchUpstream()` / `fetchRetry()`）：曲库在局域网里，等一个响应头不该超过 5 秒 ⇒ 单次 5 秒、总共 3 次（最坏约 17 秒，含退避）。**5 秒只掐「等响应头」**：头到了之后音频可以慢慢流（掐在半路最难受）。原来的 25 秒 × 6 次（最坏两分半）太长 —— 曲库抽不出歌时，页面要空转两分半才报错。**一个例外**：切片分析要把**整首**读进来才切（`server/clip.mjs` 的 `davRead(sess, rel, '', 20000)`）⇒ 那一条放宽到 20 秒（跟上面「读文件头 20s」一个口径）—— NAS 慢一点就掐掉的话，切片直接失败、客户端退回「整首播放」那条路（没有片段可取）。
 - **曲库扫描**：`PROPFIND` 递归列目录（`Depth: 1` 逐层下钻，并发 4），只收目录不逐首拉元数据；配好之后跑一遍**整库刮削**（并发 4，逐首 `Range: bytes=0-262143` 拉文件头），刮完才开放播放。
 - **缓存口径**：音频 / 封面 `cache-control: private, max-age=86400`（同一个文件浏览器要拿不止一次：媒体流一次、算副歌起点再一次 ⇒ 第二次本地命中，不再从 NAS 重下一遍）；**`.json` 侧车 `no-store`** —— 侧车是**会变的元数据**（主人随时能在纠错列表里改它），缓存一天就等于一天都看不到新值，页面看着像「纠错没生效」（ADR-0022）。客户端 `dav.fetchMeta()` 也跟着发 `cache: 'no-store'`（两边都不留旧副本）。
 
