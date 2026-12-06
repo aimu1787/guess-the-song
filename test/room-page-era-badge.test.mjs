@@ -57,7 +57,6 @@ async function runGuessSegment({ songYear = 2005 } = {}) {
     stopPlayback() {},
     rememberClipBytes: () => true,
     hasClipBytes: () => false,
-    rememberWholeBytes: () => true,
   };
 
   const rt = createSongRuntime({

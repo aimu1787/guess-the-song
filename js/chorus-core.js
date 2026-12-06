@@ -21,7 +21,7 @@ export const CLIP_MAX_SEC = 46;
 
 // 切片重编码的码率（服务端 ffmpeg 的 `-b:a`）：128 kbps。
 // 放在这个「两边共用」的文件里，是因为**浏览器也要用它**：客户端得靠它分清
-// 「拿回来的是一段」还是「服务端切不了、把整首代理过来了」（`js/room-page/song.mjs` 的
+// 「拿回来的是一段」还是「不像一段」（`js/room-page/song.mjs` 的
 // `looksLikeSegment`）。服务端从本文件 import（`server/clip.mjs`）——
 // 数字只在**一处**定义（`server/SPEC.md` 的「缓存」一节「常量写一次」）。
 export const CLIP_BPS = 128000;
@@ -82,7 +82,7 @@ export function chorusFromPcm(pcm, rate) {
 //     （js/player.js setStartSeconds），取整之后「段起点 = 片段起点」才成立，
 //     不然播放时会以为自己在片段外、又去取一段新的（多一次请求）。
 //   - d：副歌长 + PRE_ROLL，按 CLIP_MAX_SEC 夹住（服务端也按同一个值夹）。
-// 副歌起点不知道（null / undefined / 非有限）→ 返回 null，调用方走整首降级，不猜。
+// 副歌起点不知道（null / undefined / 非有限）→ 返回 null，调用方从歌内 0 秒起放一段，不猜。
 export function chorusWindow(chorusAt) {
   if (chorusAt === null || chorusAt === undefined || chorusAt === '') return null;
   const at = Number(chorusAt);

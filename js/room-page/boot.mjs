@@ -417,7 +417,6 @@ export function bootSolo({ createPlayer } = {}) {
       setChorusPaused: (v) => { chorusPaused = !!v; },
       isSettleStopped: () => settleStopped,
       setSettleStopped: (v) => { settleStopped = !!v; },
-      chorusFrom: (atSec) => atSec,
       settledIsChorus: (s) => !!s.settled,
     },
     song: songRuntime,
@@ -741,13 +740,11 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
       resetRoomAudioOnClear: () => false,
       clearOncePerSong: () => false,
       // 换歌了：时长 / 选起点重新读（状态住在 extra 实例的闭包里）
-      onNewSong: () => { extra.state.roomDuration = 0; extra.state.reportedDuration = 0; extra.state.claimSec = 0; },
+      onNewSong: () => { extra.state.roomDuration = 0; extra.state.claimSec = 0; },
       // 服务端时钟和本机时钟差多少（各端按同一个时刻一起开播）
       // 两端时钟差在快照到达时量一次就固定住（ADR-0008）：现算会算出「真实时差 − 快照年龄」
       serverSkew: (s) => clockSkewOf(s),
       startAtMs: (s, skew) => (isNum(s.guessStartAt) && s.guessStartAt - skew > Date.now() ? s.guessStartAt - skew : 0),
-      // 拍卖页报时长走自己那套（不取整）
-      reportDuration: (dur, s) => extra.reportRoomDuration(dur, s),
       // 「正在取歌…」只在真的还没开始取的时候写
       onLoadStart: (s, ra) => {
         if (!(ra.currentId() === (s.songId || '') && ra.failedWhy)) page.setStatus('正在取歌…');
@@ -781,7 +778,6 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
       setChorusPaused: (v) => { chorusPaused = !!v; },
       isSettleStopped: () => settleStopped,
       setSettleStopped: (v) => { settleStopped = v; },
-      chorusFrom: (atSec) => Math.max(0, Math.floor(atSec)),
       settledIsChorus: () => false,
     },
     song: songRuntime,

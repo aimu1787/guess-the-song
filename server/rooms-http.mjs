@@ -12,11 +12,11 @@
 //     （DAV 代理面的低层助手，4c 已成 export —— 不许复制第二份）；
 //   · roomStore / getSession / sendSessionExpired 一律由 serve.mjs 注入（形参），
 //     本模块不 import js/room.mjs，也不 import server/dav-session.mjs；
-//   · 本模块 import server/clip.mjs 的 parseClipParams / serveInfo / serveClip / usable / badClip
+//   · 本模块 import server/clip.mjs 的 parseClipParams / serveInfo / serveClip / badClip
 //     （阶段 8 · S8-3 的切片面）。clip.mjs 自己 import server/dav-proxy.mjs 去读曲库 ——
 //     不许在这里复制第二份路径编码。
 import { proxyDav, coverCandidates, davExists, davSend, readBody } from './dav-proxy.mjs';
-import { badClip, parseClipParams, serveClip, serveInfo, usable } from './clip.mjs';
+import { badClip, parseClipParams, serveClip, serveInfo } from './clip.mjs';
 
 // /api/room* 的 handler 族。
 //
@@ -52,8 +52,6 @@ export async function handleRoomHttp({ req, res, url, roomStore, getSession, sen
           return true;
         }
         if (clipReq.mode === 'clip') {
-          // 没有 ffmpeg 就不接管：原样落 proxyDav 整首（`server/SPEC.md` 的「降级三态」一节的降级第一态）。
-          if (!usable()) { await proxyDav(req, res, sess, rel, url); return true; }
           await serveClip(req, res, { rel, t: clipReq.t, d: clipReq.d, sess });
           return true;
         }

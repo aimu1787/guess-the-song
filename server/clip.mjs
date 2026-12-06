@@ -16,7 +16,7 @@ import { CHORUS_LEN, CHORUS_V, CLIP_BPS, CLIP_MAX_BYTES } from '../js/chorus-cor
 
 // 切片的音频规格（`server/SPEC.md` 的「缓存」一节「常量写一次」的那一组）：码率、字节上限、单段秒数。
 // 码率与字节上限**不在本文件定义** —— 它们在 js/chorus-core.js（浏览器也要用：客户端靠码率
-// 分辨「一段」还是「整首代理」，见 `js/room-page/song.mjs` 的 looksLikeSegment）⇒ 数字只写一次。
+// 分辨「一段」还是「不像一段」，见 `js/room-page/song.mjs` 的 looksLikeSegment）⇒ 数字只写一次。
 // 码率写死在那边 —— 缓存键与 content-length 都按它算；改码率就要把 CLIP_V 一起往上抬。
 // 切片的字节下限：低于它就算「没有音频帧」（→ 502，`server/SPEC.md` 的「端点」一节「不许空 200」）。**不是**「零字节」——ffmpeg 对
 // 超出歌长的 -ss 仍**退出 0** 并吐一个 45 字节的空容器（只有 ID3 头、没有帧）；最坏合法情形 d=1 秒 × 128 kbps ≈ 16 KB。
@@ -91,7 +91,7 @@ export function clipConfig() {
   return {
     dir: c.clipDir, maxFiles: c.clipMaxFiles, keepFiles: c.clipKeepFiles,
     bps: CLIP_BPS, maxBytes: CLIP_MAX_BYTES, maxSec: CLIP_MAX_SEC,
-    ffmpeg: c.ffmpegPath, usable: usable(),
+    ffmpeg: c.ffmpegPath,
   };
 }
 
@@ -132,15 +132,18 @@ export function parseClipParams(url) {
   return { mode: 'clip', t: ti, d: di, reason: '' };
 }
 
-// ffmpeg 在不在：模块级只探一次（`server/SPEC.md` 的「降级三态」一节 —— 每请求 fork 一次 ffmpeg 会把首声拖垮）。
-let usableCache = null;
-export function usable() {
-  if (usableCache === null) {
-    const r = spawnSync(config().ffmpegPath, ['-version'], { stdio: 'ignore' });
-    usableCache = !r.error && r.status === 0;
-    if (!usableCache) console.info('[clip] 没找到 ffmpeg：音频按整首下载，慢网下开播会慢');
+// ffmpeg 在不在：**只在启动时探一次**（每请求 fork 一次 ffmpeg 会把首声拖垮）。
+// ffmpeg 是硬依赖（ADR-0044）：没有它，切片与 info 都做不出来 ⇒ 服务**起不来**，
+// 而不是「起得来但放整首」。探不到就抛错，由 serve.mjs 接住并 exit 1 ——
+// 请求路径上从此没有「能不能切」这个分支（`server/SPEC.md` 的「ffmpeg 是硬依赖」一节）。
+export function assertFfmpeg() {
+  const path = config().ffmpegPath;
+  const r = spawnSync(path, ['-version'], { stdio: 'ignore' });
+  if (r.error || r.status !== 0) {
+    const why = r.error ? String(r.error.message || r.error) : `退出码 ${r.status}`;
+    throw new Error(`没有可用的 ffmpeg（${path}：${why}）。切片音频是硬依赖，服务不提供「放整首」的降级：装好 ffmpeg，或用 FFMPEG_PATH 指到它。`);
   }
-  return usableCache;
+  return path;
 }
 
 // 跑一次 ffmpeg：stdin 喂字节、stdout 收字节；超时就杀掉进程（不许把请求挂死）。
@@ -252,7 +255,7 @@ function writeAtomic(file, data) {
   renameSync(part, file);
 }
 
-// info 的响应体（`server/SPEC.md` 的「端点」一节）：只有这三种形状。
+// info 的响应体（`server/SPEC.md` 的「端点」一节）：只有两种形状 —— 算出来了 / 算不出来（都带 total 与 chorusAt）。
 function infoJson(res, obj) {
   res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
   res.end(JSON.stringify(obj));
@@ -267,13 +270,13 @@ async function infoFor(rel, sess, read = davRead, compute = analyze) {
   if (existsSync(file)) {
     try {
       const cached = JSON.parse(readFileSync(file, 'utf8'));
-      return { clip: true, total: cached.total ?? null, chorusAt: cached.chorusAt ?? null };
+      return { total: cached.total ?? null, chorusAt: cached.chorusAt ?? null };
     } catch { /* 缓存坏了：删掉重算 */ }
     try { rmSync(file); } catch { /* 删不掉就算了 */ }
   }
   const src = Buffer.from(await read(sess, rel));
   const r = await compute(src);
-  const payload = { clip: true, total: r.total ?? null, chorusAt: r.chorusAt ?? null };
+  const payload = { total: r.total ?? null, chorusAt: r.chorusAt ?? null };
   writeAtomic(file, JSON.stringify(payload));
   return payload;
 }
@@ -293,23 +296,22 @@ export function infoJob(rel, sess, read, compute) {
 // 后台预热：抽到歌时就把这一首的 info 算好（`server/SPEC.md` 的「缓存」一节）——
 // 客户端那发 `?info=1` 于是多半是读缓存（毫秒级），不必在开局的关键路径上等整首下载 + 整首解码。
 export function warmInfo(sess, rel) {
-  if (!rel || !usable()) return Promise.resolve(null);
+  if (!rel) return Promise.resolve(null);
   return infoJob(rel, sess).catch((e) => {
     console.warn('[clip] 预热 info 失败：', rel, String(e?.message || e));
     return null;
   });
 }
 
-// ?info=1：报这首歌的副歌起点与总长（`server/SPEC.md` 的「端点」一节的三态体）。
+// ?info=1：报这首歌的副歌起点与总长（`server/SPEC.md` 的「端点」一节）。
 export async function serveInfo(req, res, { rel, sess, read }) {
-  if (!usable()) { infoJson(res, { clip: false, total: null, chorusAt: null }); return; }
   try {
     const payload = await infoJob(rel, sess, read);
     infoJson(res, payload);
   } catch (e) {
     // 分析不出来是「这首文件的性质」，不是服务能力缺失：200 + 一行 warn，**不是** 502（`server/SPEC.md` 的「端点」一节）。
     console.warn('[clip] 分析不出来：', rel, String(e?.message || e));
-    infoJson(res, { clip: true, total: null, chorusAt: null });
+    infoJson(res, { total: null, chorusAt: null });
   }
 }
 
@@ -452,7 +454,8 @@ async function cutClip(file, rel, t, d, sess, prefetch) {
       await takeClipJob(prefetch);
       try {
         // 整首读进来才切：NAS 慢一点（等第一个字节超过 5 秒）就掐掉的话，切片直接失败、
-        // 客户端退回「整首播放」那条路（没有片段可取）。这里放宽到 20 秒（跟 SPEC 里「读文件头 20s」一个口径）。
+        // 这一段没声音（502，没有片段可取；服务端不再有「放整首」那条降级路）。
+        // 这里放宽到 20 秒（跟 SPEC 里「读文件头 20s」一个口径）。
         const src = Buffer.from(await davRead(sess, rel, '', 20000));
         // 落成临时文件再切：ffmpeg 能输入侧 seek ⇒ 不用从歌头解到 t（ADR-0041）。
         const tmp = await writeTempSource(src, rel);

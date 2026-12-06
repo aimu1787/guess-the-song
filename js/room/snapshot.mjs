@@ -43,7 +43,6 @@ export function snapshot(room, pid = '') {
     song: reveal ? { title: room.songTitle, artist: room.songArtist, album: room.songAlbum || '', year: room.songYear || 0 } : null,
     songDuration: room.songDuration || 0,   // 歌多长（不剧透，只是长度）
     songYear: room.songYear || 0,   // 年代（选起点弹窗里给猜歌方参考，不剧透歌名）
-    chorusAt: room.chorusAt || null,   // 副歌起点（秒）—— 谁先算出来就共享给全房间
     bids: { red: room.bids.red, blue: room.bids.blue },
     bidTurn: room.bidTurn,
     bidDeadline: room.bidDeadline,
