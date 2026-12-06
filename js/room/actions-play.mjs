@@ -245,16 +245,23 @@ async function state(ctx, room, msg) {
 }
 
 // 谁先算出来副歌起点，就共享给全房间，省得每个人都下一遍整首。
+// 带歌号（body.song）= 报的是**下一首**（ADR-0036）：换歌倒计时里客户端就把下一首的副歌起点
+// 报上来（那时候下一首已经定了，但这一首还在副歌里播）⇒ 报错了会污染这一首的 chorusAt。
+// ⇒ 带歌号且那一首不是「当前这一首」时，只按歌号存（缓存 + 落盘），不动 room.chorusAt。
 async function chorus(ctx, room, msg) {
   const { pid, body } = msg;
   const at = Number(body?.at);
   if (!isFinite(at) || at < 0) return { status: 400, body: { error: '副歌起点不合法' }, changed: false };
-  room.chorusAt = Math.floor(at);
+  const sid = typeof body?.song === 'string' && body.song ? body.song : '';
+  const isCurrent = !sid || sid === room.songId;
+  const floor = Math.floor(at);
+  if (isCurrent) room.chorusAt = floor;
   // 服务器记住这首歌的副歌起点：同一首歌再出现（换一局、下一轮）直接复用
-  const rel = room.songs.get(room.songId);
+  const rel = sid ? room.songs.get(sid) : room.songs.get(room.songId);
   if (rel) {
-    ctx.caches.chorusCache.set(rel, room.chorusAt);
-    if (ctx.store) { try { ctx.store.setChorus(rel, room.chorusAt); } catch { /* 下次再存 */ } }
+    ctx.caches.chorusCache.set(rel, floor);
+    if (ctx.store) { try { ctx.store.setChorus(rel, floor); } catch { /* 下次再存 */ } }
+    if (sid) room.chorusBySong.set(sid, floor);
   }
   return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: true };
 }

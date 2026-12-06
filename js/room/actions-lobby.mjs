@@ -133,18 +133,26 @@ async function duration(ctx, room, msg) {
   // 倒计时里预取下一首时顺手量到的长度：记在下一首头上，换歌时直接用
   if (body?.song && room.nextSongId && body.song === room.nextSongId) {
     // 3c-4：changed = 这一支原来有没有落盘（原来 save + broadcast = 推两次，现在 router 落盘一次）
-    if (d > 0 && d !== room.nextSongDuration) {
-      room.nextSongDuration = d;
+    if (d > 0) {
+      // **歌长没变也要往下走**（ADR-0036）：服务端后台读那一首的元数据时可能已经把
+      // `nextSongDuration` 设成了同一个数（`songs.mjs` 的 planNextSongSegments），
+      // 而那次读只拿到**估的**时长 ⇒ 起点没定（估的不敢用来定起点，ADR-0010）。
+      // 早先那版在这里 `d !== room.nextSongDuration` 就整段跳过 ⇒ 客户端这次精确歌长白报 ⇒
+      // 起点一直是 0 ⇒ 客户端在倒计时里取不到下一首的第一段 ⇒ 换歌那一刻才现取 ⇒ 整首歌晚开。
+      const changedDur = d !== room.nextSongDuration;
+      if (changedDur) room.nextSongDuration = d;
       // 下一首有多长知道了 ⇒ **它的段起点现在就能定**（ADR-0011）：
       // 服务端是唯一定义起点的人（ADR-0001），客户端在副歌里就能按这个起点把下一首的片段取回来，
       // 换歌那一刻直接出声（不用现取：现取在弱网下要 1~3 秒，开播那一刻是空的）。
       // 两段都定：第一段（换歌就播）和第二段（开播 20 秒后换段）。
       // **已经定过就不改**：客户端可能已经按那个起点把字节取回来了 ⇒ 改了那份字节就白下了。
+      let changedStart = false;
       if (!(room.nextSongStartAt > 0)) {
         room.nextSongStartAt = randomStartSec(d);
         room.nextSongNextStartAt = randomStartSec(d);
+        changedStart = true;
       }
-      return { status: 200, body: { ok: true, duration: d }, changed: true };
+      return { status: 200, body: { ok: true, duration: d }, changed: changedDur || changedStart };
     }
     return { status: 200, body: { ok: true, duration: d }, changed: false };
   }

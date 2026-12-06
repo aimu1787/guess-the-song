@@ -121,7 +121,7 @@ async function run({ clipFails = false, nextStartAt = 155, serverCanClip = true,
 //   songDuration：服务端已经知道的歌长（0 = 还不知道）
 //   thenStartAt：再来一份「起点定好了」的快照（服务端拿到歌长之后推的那份）
 //   thenGuessing：这题开始了（副歌片段这时才排上队）
-async function runStarting({ startAt = 200, songDuration = 200, thenStartAt = null, thenGuessing = false } = {}) {
+async function runStarting({ startAt = 200, songDuration = 200, thenStartAt = null, thenGuessing = false, chorusAt = null } = {}) {
   const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], api: [] };
 
   globalThis.fetch = async (url) => {
@@ -175,6 +175,8 @@ async function runStarting({ startAt = 200, songDuration = 200, thenStartAt = nu
     phase: 'starting', songId: 's1', id: 'r1',
     startAt, dur: 3, soloDur: 3, songDuration, serverNow: Date.now(),
     segmentIndex: 0, segmentAt: 0, nextSegmentAt: 0, nextStartAt: 77,
+    // 服务端已经知道这一首的副歌起点时（换歌那一刻从缓存里读出来），快照里就带着它
+    ...(chorusAt == null ? {} : { chorusAt }),
   };
   rt.syncPlayback(s, null);
   await settle();
@@ -265,7 +267,7 @@ async function runLocalSwitch({ switchIn = 100 } = {}) {
 //   ready：nextSongAt 非 0（这一首的人都点了「进入下一首」）还是 0（还没人点）
 //   snapshots：喂几份快照（同一首的快照每 400ms 来一份）
 //   serverCanClip：服务端能不能切片（false ⇒ 问回来的 plan.clip 是 false ⇒ 这一首切不了）
-async function runChorus({ ready = true, snapshots = 1, serverCanClip = true } = {}) {
+async function runChorus({ ready = true, snapshots = 1, serverCanClip = true, burst = false } = {}) {
   const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], api: [] };
 
   globalThis.fetch = async (url) => {
@@ -329,8 +331,10 @@ async function runChorus({ ready = true, snapshots = 1, serverCanClip = true } =
   for (let i = 0; i < snapshots; i++) {
     rt.syncPlayback(s, prev);
     prev = s;
-    await settle();
+    // burst：两份快照挤在一起到（不等上一趟报完）⇒ 用来验「在飞守卫」
+    if (!burst) await settle();
   }
+  await settle();
   return { log, rt };
 }
 
@@ -806,6 +810,70 @@ describe('ADR-0006 · 迟到的旧快照 / 起点没定不取字节', () => {
     assert.ok(
       !log.fetches.some((u) => u.includes('t=0&d=3')),
       '那个占位窗口始终不该被取过',
+    );
+  });
+});
+
+describe('ADR-0036 · 下一首的排期在换歌倒计时里报', () => {
+  test('下一首的副歌起点与歌长：同一首只报一次（快照每 400ms 来一份也不重发）', async () => {
+    const { log } = await runChorus({ snapshots: 3 });
+
+    const chorus = log.api.filter((c) => c.path.endsWith('/chorus'));
+    const dur = log.api.filter((c) => c.path.endsWith('/duration'));
+    assert.equal(chorus.length, 1, `下一首的副歌起点只该报一次，实际报 ${chorus.length} 次：${JSON.stringify(log.api)}`);
+    assert.equal(dur.length, 1, `下一首的歌长只该报一次，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
+    // 报的是**下一首**：带歌号（服务端按歌号存，不污染当前这一首）
+    assert.equal(chorus[0].body.song, 's2');
+    assert.equal(dur[0].body.song, 's2');
+  });
+
+  test('两份快照挤在一起到（上一趟还没报完）：也只报一次', async () => {
+    // 不等上一趟报完就来第二份快照 ⇒ 没有「报成功才记去重」这道拦 ⇒
+    // 得靠「在飞守卫」挡住（快照 400ms 一份，而报是要等一个网络往返的）
+    const { log } = await runChorus({ snapshots: 2, burst: true });
+
+    const chorus = log.api.filter((c) => c.path.endsWith('/chorus'));
+    const dur = log.api.filter((c) => c.path.endsWith('/duration'));
+    assert.equal(chorus.length, 1, `下一首的副歌起点只该报一次，实际报 ${chorus.length} 次：${JSON.stringify(log.api)}`);
+    assert.equal(dur.length, 1, `下一首的歌长只该报一次，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
+  });
+
+  test('服务端已经知道这一首的副歌起点（快照里带着）⇒ 不再报一次', async () => {
+    // 换歌那一刻服务端从缓存里读出这一首的副歌起点 ⇒ 快照里就带着它
+    // ⇒ 这一声已经在倒计时里报过了（带歌号的那一声）⇒ 换歌之后不该再有它
+    const log = await runStarting({ chorusAt: 100 });
+
+    assert.equal(
+      log.api.filter((c) => c.path.endsWith('/chorus')).length,
+      0,
+      `服务端已知就不该再报，实际报：${JSON.stringify(log.api)}`,
+    );
+  });
+
+  test('服务端还不知道（快照里没有）⇒ 报一次（兜底）', async () => {
+    const log = await runStarting();
+
+    const chorus = log.api.filter((c) => c.path.endsWith('/chorus'));
+    assert.equal(chorus.length, 1, `该报一次兜底，实际报 ${chorus.length} 次：${JSON.stringify(log.api)}`);
+    assert.equal(chorus[0].body.at, 100);
+  });
+
+  test('下一首有两声「加载好」（揭底后一声 + 倒计时里一声）⇒ 换歌之后不再报「这一首加载好了」', async () => {
+    const { log, rt } = await runChorus();
+
+    const loaded = log.api.filter((c) => c.path.endsWith('/loaded'));
+    // 两声：① 揭底后第一段字节到手时报的；② 换歌倒计时里再确认一次
+    // （服务端按歌号存 ⇒ 幂等，不多推快照）
+    assert.equal(loaded.length, 2, `下一首该有两声「加载好」，实际 ${JSON.stringify(loaded)}`);
+    assert.equal(loaded[0].body.song, 's2');
+    assert.equal(loaded[1].body.song, 's2');
+
+    // 换过去之后：客户端不会再问一次「这一首加载好了」（服务端把那批报告带过去了）
+    await rt.reportLoaded('s2', 'cur');
+    assert.equal(
+      log.api.filter((c) => c.path.endsWith('/loaded')).length,
+      2,
+      `不该再报一声，实际：${JSON.stringify(log.api)}`,
     );
   });
 });

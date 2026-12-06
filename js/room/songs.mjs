@@ -79,17 +79,39 @@ export function createSongs(ctx) {
     return true;
   }
 
+  // 等精确歌长要等多久：等几轮、每轮隔几秒（ADR-0036）。
+  // 一局里下一首是**开局时**定的 ⇒ 从开局到换歌之间有整首歌的时间（几十秒）⇒
+  // 给它 30 轮 × 2 秒 = 1 分钟的机会，够 info 缓存热起来。
+  // 每轮就是再读一次标题（读的是本地缓存 + DAV 的标签 ⇒ 便宜）。
+  const EXACT_WAIT_ROUNDS = 30;
+  const EXACT_WAIT_MS = 2000;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
   // 后台读下一首的歌长 ⇒ 定好它的段起点（ADR-0011）。
   // **只用精确值**：服务端 ffprobe 探出来的长度是估的（VBR 可能偏小 9%，ADR-0010）⇒
   // 拿估的值定起点，起点可能落在歌的外面（静音）。估的值只当「还不知道」。
   // 精确值的来源：info 缓存（这首歌放过 ⇒ 缓存里有）或客户端在副歌里报回来的
   // （`actions-lobby.mjs` 的 duration 动作的「下一首」那一支）。
+  //
+  // **估的时候不要就此收手**（ADR-0036）：info 缓存（整首解码算出来的精确长度）在后台慢慢变热
+  // （`serve.mjs` 的 readTitle 会 warmInfo）⇒ 等它热了再读一次就是精确值 ⇒ 起点能定下来。
+  // 这一步是「下一首的第一段能在倒计时里就取回来」的前提：客户端要取那一段，必须先在快照里
+  // 看到服务端给出的起点；服务端给不出起点（估的不算），客户端就没有窗口。
   async function planNextSongSegments(room, rel) {
-    const meta = await readSongMeta(room, rel);
-    if (!meta) return;
-    const sec = Math.round(Number(meta.duration) || 0);
+    let meta = null;
+    let sec = 0;
+    for (let round = 0; round < EXACT_WAIT_ROUNDS; round++) {
+      meta = await readSongMeta(room, rel);
+      if (!meta) return;
+      sec = Math.round(Number(meta.duration) || 0);
+      // 读到精确值了 ⇒ 不用再等
+      if (sec > 0 && !meta.durationEstimated) break;
+      // 读回来之前房间已经换歌 / 下一首换人了 ⇒ 这份读数作废
+      if (room.nextSongRel !== rel || !room.nextSongId) return;
+      await sleep(EXACT_WAIT_MS);
+    }
     if (!(sec > 0)) return;
-    if (meta.durationEstimated) return;      // 估的：不用它定起点
+    if (meta.durationEstimated) return;      // 估的：用它定起点会让起点落在歌的外面（静音）
     // 读回来之前房间已经换歌 / 下一首换人了 ⇒ 这份读数作废
     if (room.nextSongRel !== rel || !room.nextSongId) return;
     room.nextSongDuration = sec;

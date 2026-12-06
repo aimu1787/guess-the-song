@@ -139,6 +139,8 @@ tags: [http, static-whitelist, dav-proxy]
 - **探测值只是估计值**：VBR 没有 Xing 头的 mp3 算不准（实测 163 秒 vs 真歌 180 秒，**偏小 9%**）⇒ 返回值带 `estimated: true`，房间侧记 `room.songDurationEstimated`。**估计值不进 `durationCache`**、**不参与「太短」过滤**、**被客户端纠正时只改数字不换段**（`js/room/SPEC.md` 的动作语义）。
 - **ffprobe 路径**：`FFPROBE_PATH` 环境变量优先；不设时由 `FFMPEG_PATH` 推（同目录的 `ffprobe`；`FFMPEG_PATH` 不以 `ffmpeg` 结尾就退回 PATH 里的 `ffprobe`）。
 - **`serve.mjs` 的接线点**：`readTitle` 注入点（也就是房间侧 `ctx.dav.readTitle()` 背后那个）—— 标签 / 侧车里没有时长时，才去查缓存、才去探测；探测结果填进 `meta.duration` 并标 `meta.durationEstimated`。**探测值不写缓存**：`cachedTotalFor()` 只认整首解码算出来的精确值（缓存是精确值的地盘，误差不往里堆）。
+- **房间会等精确值**（ADR-0036）：`js/room/songs.mjs` 的 `planNextSongSegments()` 读到**估的**就每 2 秒重读一次（最多 30 轮 = 1 分钟）⇒ info 缓存热起来以后再读一次就是精确值 ⇒ **服务端自己就能定下一首的段起点**（客户端**揭底之后**报上来的 `/duration` 是第二条路，不是唯一路）。轮询期间不挡任何流程（后台跑），下一首换了就停（`room.nextSongRel` 没变才继续）。
+- **`/chorus` 动作可以带歌号**（ADR-0036）：`body.song` = 报的是**下一首**的副歌起点 ⇒ 按歌号写进 `chorus_cache`（键还是 rel，见「唯一落盘实现」那一节）与进程内缓存 ⇒ **不写当前这一首的 `room.chorusAt`**（那个归正在播的这一首）。
 
 ## 环境变量与单机 / 在线配置差异
 
