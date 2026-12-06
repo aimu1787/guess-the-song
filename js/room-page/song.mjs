@@ -35,6 +35,10 @@ import { clockSkewOf } from './clock.mjs';
 import { chorusWindow, CLIP_BYTES_PER_SEC, CLIP_MAX_BYTES } from '../chorus-core.js';
 // 封面地址：揭底那一刻与副歌装歌那一刻都要写，两处地址必须逐字相同（见 cover-url.mjs）
 import { coverUrl } from './cover-url.mjs';
+// 片段字节怎么取：一次取完整段，还是分块顺序取（ADR-0044 —— 副歌片段那 750KB
+// 一次下手会把同一拍里的小请求压在它后面；分块取之后就没这个问题了）。
+// 理由与实测见 js/room-page/clip-fetch.mjs 的文件头。
+import { fetchClipBytes } from './clip-fetch.mjs';
 // 排查埋点：把「新一轮开始 → 装进播放器 → 报加载好 → 出声」这条链摊成时间线。
 // 默认就打控制台（每行带 [trace] 前缀），想安静就 URL 带 ?trace=0。详见 js/trace.js。
 import { trace } from '../trace.js';
@@ -1040,15 +1044,18 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     const url = pl.clipSrcFor(audioBaseOf(s, songId), win.t, win.d);
     if (pl.hasClipBytes && pl.hasClipBytes(url)) return 'ok';   // 已经在手边了
     if (chorusFetches.has(url)) return chorusFetches.get(url);   // 已经在取：等同一趟，不并起来取两遍
-    // 取下来（fetch 一次）：浏览器把它留在缓存里，副歌开播时同一个地址直接命中；
-    // 字节也留在手里（ADR-0003）—— 副歌一开播就能直接装进播放器。
+    // 取下来（分几趟 fetch）：字节留在手里（ADR-0003）—— 副歌一开播就能直接装进播放器，
+    // 不用让浏览器按同一个地址再请求一次。
     // 这一趟**排在最后**：当前片段、预取片段都到手了才轮到她（ADR-0005 / ADR-0010）。
     const p = (async () => {
       try {
         // 走片段那条路同一个函数：它认得出「服务端把整首代理过来了」（降级服务器），
         // 认出来就记成「切不了」，并把整首的字节交出去（别下两遍）——
         // **不认的话**会把整首当成这一段的字节留在手里（喂错位置）。
-        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, songId, totalSec);
+        // 分块顺序取（ADR-0044）：这一块是 46 秒 ≈ 750KB —— 一次下手会把同一拍里的
+        // 小请求（点「进入下一首」的 /ready 就在这一拍）压在它后面（实测 1.97s）。
+        // 分成 48KB 一块顺序取 ⇒ 同一拍里最多只有 48KB 在飞 ⇒ 小请求不等它。
+        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, songId, totalSec, { chunked: true });
         if (got.whole) {
           if (pl.rememberWholeBytes) pl.rememberWholeBytes(audioBaseOf(s, songId), got.bytes, got.type);
           return 'failed';
@@ -1080,22 +1087,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // ⇒ 一秒 CLIP_BYTES_PER_SEC 字节。拿回来的字节远大于这个 ⇒ 那**不是一段**，是整首
   // （服务端切不了 ⇒ 把整首代理过来了，见 `server/rooms-http.mjs` 的 clip 分支）
   // ⇒ 认出来、记成「切不了」，别把整首当成 3 秒片段喂给播放器（那会播错位置）。
-  // 取这一段的字节（取不到就抛 ⇒ 调用方决定回落）
-  // `headers` 用来标「这是预取」：服务端据此把预取排在正式取后面（ADR-0004 的并发规矩）。
-  async function fetchSegmentBytes(url, headers) {
-    const res = await fetch(url, headers ? { headers } : {});
-    if (!res || !res.ok) {
-      // 状态码也带在错误上：404 有特别含义（服务端**不认这个歌号**）⇒ 调用方要分开处理。
-      const e = new Error(`clip ${res && res.status}`);
-      e.status = res ? res.status : 0;
-      throw e;
-    }
-    const bytes = await res.arrayBuffer();     // 读掉：浏览器才把它留在 HTTP 缓存里
-    const type = (res.headers && res.headers.get && res.headers.get('content-type')) || 'audio/mpeg';
-    return { bytes, type };
-  }
-
-  // 这份字节像不像「一段」而不是「整首」（降级服务器把整首代理过来时靠它认出来）。
+  //
   // 上限怎么算（每个数都有出处，别凭感觉调）：
   //   · 一段该多大：服务端按 CLIP_BPS 重编码 ⇒ 一秒 CLIP_BYTES_PER_SEC 字节
   //     （常量在 js/chorus-core.js：服务端与浏览器共用一份，改码率两边一起改）；
@@ -1107,16 +1099,24 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   //     （下限取「这一段自己该有多大」：免得 d 很大时把 legit 的一段误判成整首。）
   // 判错的后果：把整首当成片段留在手里 ⇒ 喂错位置（所以宁可宽松一点也不可太紧）。
   // 3 秒的一段 ≈ 48KB ⇒ 上限 ≈ 128KB；一首十秒的歌就有 160KB ⇒ 认得出是整首。
-  function looksLikeSegment(buf, durSec, songSec) {
-    const bytes = buf && buf.byteLength ? buf.byteLength : 0;
-    if (!bytes) return false;
+  //
+  // 这个上限有两个用处：① 认出「整首」（looksLikeSegment）；
+  // ② 分块取之前先问一句「这一段到底多大」（ADR-0044：服务端把整首代理过来时，
+  // 别分块下几 MB 的整首 —— 改回整段取一次，让调用方照旧认出它是整首）。
+  function segmentByteLimit(durSec, songSec) {
     const d = Math.max(1, Math.round(Number(durSec) || 1));
     let limit = Math.min(CLIP_MAX_BYTES, d * CLIP_BYTES_PER_SEC * 2 + 32 * 1024);
     const total = Math.round(Number(songSec) || 0);
     if (total > 0) {
       limit = Math.min(limit, Math.max(Math.round(total * CLIP_BYTES_PER_SEC * 0.5), d * CLIP_BYTES_PER_SEC * 2));
     }
-    return bytes <= limit;
+    return limit;
+  }
+  // 这份字节像不像「一段」而不是「整首」（降级服务器把整首代理过来时靠它认出来）。
+  function looksLikeSegment(buf, durSec, songSec) {
+    const bytes = buf && buf.byteLength ? buf.byteLength : 0;
+    if (!bytes) return false;
+    return bytes <= segmentByteLimit(durSec, songSec);
   }
 
   // 整首的字节（降级服务器：任何片段地址都代理整首）：**同一首只取一次**——
@@ -1127,10 +1127,16 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 返回 { bytes, type }（是一段）或 { whole: true, bytes, type }（服务端把整首代理过来了）。
   // 认出是整首时**顺手记下「服务端切不了」**（serverCanClip）—— 后面的片段就别再费劲取了；
   // 整首的字节也一起交出去（正式加载那条路直接拿它当整首放 ⇒ 整首不用下两遍）。
-  async function takeSegment(url, durSec, headers, songId, songSec) {
+  async function takeSegment(url, durSec, headers, songId, songSec, opts = {}) {
     const known = songId ? wholeBytes.get(songId) : null;
     if (known) return { whole: true, bytes: known.bytes, type: known.type };
-    const { bytes, type } = await fetchSegmentBytes(url, headers);
+    // `opts.chunked` ⇒ 分块顺序取（ADR-0044）：只有副歌片段（46 秒 ≈ 750KB）要分。
+    // `maxBytes` 顺手给上「这一段最多该有多大」：服务端把整首代理过来时，
+    // 分块那条路会认出整段太大 ⇒ 改回整段取一次（别分块下几 MB 的整首）。
+    const { bytes, type } = await fetchClipBytes(url, headers, {
+      chunked: !!opts.chunked,
+      maxBytes: segmentByteLimit(durSec, songSec),
+    });
     if (looksLikeSegment(bytes, durSec, songSec)) return { bytes, type };
     serverCanClip = false;
     if (songId) wholeBytes.set(songId, { bytes, type });
