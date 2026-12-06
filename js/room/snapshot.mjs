@@ -100,7 +100,8 @@ export function snapshot(room, pid = '') {
     replay: room.replay,     // 最近一次重播：{seq, at, start, len, side, lockUntil}（at 是服务器时钟）
     replaySide: room.replaySide || null,          // 这次重播是谁点的（哪一队）
     replayLockUntil: room.replayLockUntil || 0,   // 这个队什么时候才能再点重播
-    rematch: rematchOf(room, pid),          // 结算页的「再来一局 / 退出比赛」表态
+    rematch: rematchOf(room, pid),          // 结算页的「再来一局 / 离开房间」表态
+    rematchDeadline: room.rematchDeadline || 0,   // 表态窗口什么时候到点（0 = 窗口没开；ADR-0035）
     chat: room.chat,
     log: room.log.slice(-30),
     dav: room.davState,       // 曲库连接状况：ok / empty / error / unknown

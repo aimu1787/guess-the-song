@@ -19,6 +19,7 @@ export function createNet({ getPid, getRoomId, onStatus, refetchState, onGone, h
   let goneChecked = '';     // 已经确认不存在的房间，避免反复请求
   let leaving = false;      // 已经有一趟离开在途：重复的离开直接忽略
   let credentialGone = false;   // 凭据作废只处理一次（一次失效能刷出好几条 401）
+  let leftHandled = false;      // 服务端说「你走了」只处理一次（移出房间 / 30 秒没选）
 
   // 这个标签页的凭据（座位发的通行证）。没有就没有 —— 服务端会当没带凭据处理。
   function mySecret() { return ssGet(SS_SECRET) || ''; }
@@ -26,9 +27,20 @@ export function createNet({ getPid, getRoomId, onStatus, refetchState, onGone, h
   // 凭据作废了（座位被人接管 / 房间没了）：清掉记住的身份，回建房页（页面那边决定去哪儿）。
   function credentialLost() {
     if (credentialGone) return;
+    // 服务端已经明说「你被移出房间 / 30 秒没选自动离开」⇒ 那是另一条路，别再改成「身份失效」
+    if (leftHandled) return;
     credentialGone = true;
     h.clearKeys();
     if (h.onCredentialLost) h.onCredentialLost();
+  }
+
+  // 服务端在断线之前先递一个「left」事件，告诉我为什么走（ADR-0035）：
+  // reason = 'moved'（被移出房间）/ 'timeout'（30 秒没选，自动离开）。
+  function handleLeft(reason) {
+    if (leftHandled) return;
+    leftHandled = true;
+    h.clearKeys();
+    if (h.onLeft) h.onLeft(reason);
   }
 
   async function api(path, body, method = 'POST') {
@@ -58,6 +70,12 @@ export function createNet({ getPid, getRoomId, onStatus, refetchState, onGone, h
     if (h.onStream) h.onStream(es);
     es.onopen = () => { esFails = 0; onStatus(''); };
     es.onmessage = (e) => { try { refetchState(JSON.parse(e.data)); } catch { /* 忽略半条消息 */ } };
+    // 「你走了」：服务端先把原因递过来，再断这条连接（ADR-0035）
+    es.addEventListener('left', (e) => {
+      let reason = '';
+      try { reason = (JSON.parse(e.data) || {}).reason || ''; } catch { /* 忽略半条消息 */ }
+      handleLeft(reason);
+    });
     es.onerror = () => {
       if (h.onStreamError) h.onStreamError(es);
       esFails += 1;

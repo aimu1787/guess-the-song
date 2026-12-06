@@ -5,6 +5,8 @@
  * 纯 helper 从 js/room/state.mjs import；本模块顶层零副作用、零模块级可变状态。
  */
 import { addLog, canStart, clampInt, isLastSong } from './state.mjs';
+// 表态窗口（ADR-0035）：歌用完了 ⇒ 结算浮层出来，30 秒内选「再来一局」或「离开房间」
+import { openWindow } from './restart.mjs';
 import { BID_WINDOW_MS, COUNTDOWN_MS, SOLO_START_WAIT_MS } from '../room-protocol.mjs';
 
 export function createGame(ctx) {
@@ -34,6 +36,7 @@ export function createGame(ctx) {
       room.playerTimes.clear();   // 总用时也清零（ADR-0014）
       room.leftScores.clear();    // 已离场的人留下的分也清零（他是上一局的人，ADR-0032）
       room.rematch.clear();
+      room.rematchDeadline = 0;   // 表态窗口关了（新的一局从头开始，ADR-0035）
       room.bids = { red: null, blue: null };
       room.bidBy = { red: '', blue: '' };
       room.lastBidder = null;
@@ -93,7 +96,7 @@ export function createGame(ctx) {
     room.settled = false;
     if (isLastSong(room)) {
       room.phase = 'done';
-      addLog(room, '比赛结束');
+      openWindow(room, now);   // 开表态窗口：30 秒内选「再来一局」或「离开房间」（ADR-0035）
       return;
     }
     room.songIndex += 1;

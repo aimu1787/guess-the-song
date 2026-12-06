@@ -47,7 +47,7 @@ export const HOTKEYS = {
     replay: { display: 'Ctrl + Shift + 空格', match: (e) => e.ctrlKey && e.shiftKey && isSpace(e) },
     // Ctrl+G = 放弃这一题（再按一次收回）。
     giveUp: { display: 'Ctrl + G', match: (e) => e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && isLetter(e, 'g') },
-    // Ctrl+Q = 结算页上退出比赛，别的地方是离开房间。
+    // Ctrl+Q = 结算页上离开房间，别的地方也是离开房间（同一个动作，ADR-0035）。
     quit: { display: 'Ctrl + Q', match: (e) => e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && isLetter(e, 'q') },
     // 结算页上回车 / 空格 = 再来一局。
     rematch: { display: '回车 / 空格', match: (e) => !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'Enter' || isSpace(e)) },

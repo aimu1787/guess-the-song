@@ -1,11 +1,11 @@
-// GTS-2：Ctrl+Q 也要先弹确认框；按住不放只认第一次；结算页上它等于「退出比赛」。
+// GTS-2：Ctrl+Q 也要先弹确认框；按住不放只认第一次；结算页上它等于「离开房间」。
 //
 // 缝：事件接线的公开接口 —— bindEvents()（两页共用的那一份真身）。
 // 观察的是「按 Ctrl+Q 之后弹了哪个确认框、发了哪个请求」。
 // 不开浏览器：document / window / confirm / fetch 都是替身，替的是浏览器环境，不是产品代码。
 //
 // 为什么要有这个测试：
-//   ① Ctrl+Q 有三条岔路：结算页上是「退出比赛」，别的地方是「离开房间」，
+//   ① Ctrl+Q 有三条岔路：结算页上是「离开房间」，别的地方是「离开房间」，
 //      而输入框里打字时必须什么都不做。岔路选错了就是「按 Ctrl+Q 把副歌停了」这种怪事。
 //   ② 确认框是 GTS-2 补的：原来 Ctrl+Q 走的是不确认那条路（leaveRoom(false)）。
 //      这条测试盯住「弹的是哪一句」—— 问错了对象就等于没问。
@@ -169,7 +169,7 @@ describe('GTS-2：Ctrl+Q 的三条岔路', () => {
     assert.equal(asks, 1);
   });
 
-  test('结算页上：点的是「退出比赛」那颗', () => {
+  test('结算页上：点的是「离开房间」那颗', () => {
     const { handlers, els } = mkWiring({ settle: true });
     globalThis.confirm = () => false;
     let clicked = 0;
@@ -180,7 +180,7 @@ describe('GTS-2：Ctrl+Q 的三条岔路', () => {
     assert.equal(clicked, 1);
   });
 
-  test('结算页上：问的是「确定退出比赛吗？」', () => {
+  test('结算页上：问的是「确定离开这个房间吗？」', () => {
     const { handlers, apiCalls } = mkWiring({ settle: true });
     const asks = [];
     globalThis.confirm = (msg) => { asks.push(msg); return false; };
@@ -188,7 +188,7 @@ describe('GTS-2：Ctrl+Q 的三条岔路', () => {
     press(handlers, keyEvent());
 
     assert.equal(asks.length, 1);
-    assert.equal(asks[0], '确定退出比赛吗？');
+    assert.equal(asks[0], '确定离开这个房间吗？');
     assert.equal(apiCalls.length, 0);       // 点了「取消」就不该发 rematch
   });
 });

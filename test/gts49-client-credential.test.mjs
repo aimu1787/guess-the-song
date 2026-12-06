@@ -41,11 +41,20 @@ function mkFetch(handler) {
   return calls;
 }
 
-// —— 假 EventSource：记下地址 ——
+// —— 假 EventSource：记下地址，记下事件监听 ——
 let esUrl = '';
+let lastEs = null;
 class FakeEventSource {
-  constructor(url) { esUrl = url; this.readyState = 1; }
+  constructor(url) { esUrl = url; this.readyState = 1; this.listeners = new Map(); lastEs = this; }
   close() { this.readyState = 2; }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+  // 模拟服务端递一个事件
+  fire(type, data) {
+    for (const fn of this.listeners.get(type) || []) fn({ data });
+  }
 }
 globalThis.EventSource = FakeEventSource;
 
@@ -73,7 +82,7 @@ function mkNet({ pid = 'p1', roomId = 'r1', secret = 'sec-1', hooks = {} } = {})
 }
 
 describe('GTS-49 · 客户端的凭据', () => {
-  beforeEach(() => { calls = []; ss.clear(); ls.clear(); esUrl = ''; });
+  beforeEach(() => { calls = []; ss.clear(); ls.clear(); esUrl = ''; lastEs = null; });
 
   test('凭据放在 sessionStorage 里（每标签页一份）', () => {
     ss.set(SS_SECRET, 'sec-1');
@@ -138,5 +147,19 @@ describe('GTS-49 · 客户端的凭据', () => {
     const set = events.find((e) => Array.isArray(e) && e[0] === 'setIdentity');
     assert.ok(set, '要记身份');
     assert.equal(set[3], 'sec-9', '连凭据一起记');
+  });
+
+  test('服务端递「left」事件 ⇒ 清身份，并告诉页面为什么走（ADR-0035）', async () => {
+    ss.set(SS_SECRET, 'sec-1');
+    ss.set(SS_ROOM, 'r1');
+    ss.set(SS_PID, 'p1');
+    mkFetch();
+    const { net, events } = mkNet({ hooks: { onLeft: (reason) => events.push(['left', reason]) } });
+    net.connect();
+    lastEs.fire('left', JSON.stringify({ reason: 'timeout' }));
+    assert.ok(events.includes('clearKeys'), '走之前先把记住的房间与身份清掉');
+    const left = events.find((e) => Array.isArray(e) && e[0] === 'left');
+    assert.ok(left, '要告诉页面为什么走');
+    assert.equal(left[1], 'timeout', '把服务端给的理由原样递过去');
   });
 });

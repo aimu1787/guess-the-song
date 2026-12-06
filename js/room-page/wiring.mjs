@@ -56,7 +56,7 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
   const h = hooks;
   const v = view;
   let points = 0;
-  let quitting = false;   // 「退出比赛」已经在途：重复点直接忽略
+  let quitting = false;   // 「离开房间」已经在途：重复点直接忽略
   const on = (target, type, fn, opts) => {
     if (!target) return;
     target.addEventListener(type, fn, opts);
@@ -137,10 +137,10 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     b.click();
   });
 
-  // 结算页：回车 / 空格 = 「再来一局」，Ctrl+Q = 「退出比赛」
+  // 结算页：回车 / 空格 = 「再来一局」，Ctrl+Q = 「离开房间」
   // （只在结算浮层真的盖上来时生效，别和猜歌输入框里的回车、大厅里的空格抢）
   on(document, 'keydown', (e) => {
-    // Ctrl+Q 在结算页是「退出比赛」；其它时候（大厅、副歌）就是顶栏那颗「离开房间」
+    // Ctrl+Q 在结算页是「离开房间」；其它时候（大厅、副歌）也是顶栏那颗「离开房间」
     if (isHotkey(e, 'room.quit')) {
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
@@ -218,8 +218,8 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
   // 倒计时里的「取消准备」（两页的差别在 view.onCancelReady 里）
   on(els.btnCancelReady, 'click', () => v.onCancelReady());
 
-  // 结算页的两个按钮：再来一局（留在原队伍）/ 退出比赛（离开房间）
-  // 表态先记在服务器上，等大家都选完才一起重开（比分清零、队伍保留、回到准备大厅）
+  // 结算页的两个按钮：再来一局（参加下一局）/ 离开房间（自己走）
+  // 「再来一局」＝本局玩家：回大厅再点一次「准备」就起跑（ADR-0035）
   on(els.btnRematch, 'click', async () => {
     if (!h.getRoomId()) return;
     h.setSettleStopped(true);
@@ -231,20 +231,20 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     page.setBackToLobby(true);
     els.settleVeil.hidden = true;
     page.refresh();
-    h.setStatus('已选择「再来一局」，回大厅等其他人');
+    h.setStatus('已选择「再来一局」，回大厅点「准备」就能参加下一局');
   });
   on(els.btnQuitGame, 'click', async () => {
     if (!h.getRoomId()) return;
-    if (quitting) return;      // 「退出比赛」已经在途：重复点直接忽略
+    if (quitting) return;      // 「离开房间」已经在途：重复点直接忽略
     // 确认框排在「置灰 + 停副歌」前面：用户点「取消」时副歌还在播、按钮还能再点（GTS-2）
-    if (!confirm('确定退出比赛吗？')) return;
+    if (!confirm('确定离开这个房间吗？')) return;
     quitting = true;
     els.btnQuitGame.disabled = true;
     h.setSettleStopped(true);
     const player = h.getPlayer();
     if (player) player.stopPlayback();     // 结算页点了表态：当前副歌立刻停
     const r = await h.api(`/api/room/${h.getRoomId()}/rematch`, { choice: 'quit' });
-    // 选「退出比赛」＝直接走人，不用等别人表态：服务端已经把我移出房间了
+    // 选「离开房间」＝直接走人，不用等别人表态：服务端已经把我移出房间了
     if (r.ok && r.left) {
       ssSet(SS_ROOM, null);
       ssSet(SS_PID, null);

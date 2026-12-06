@@ -14,6 +14,8 @@
 import { addLog, addChat, canStart, isPractice, isRevealed } from './state.mjs';
 // 脱敏（ADR-0026）：说出去的话里命中的**歌名**换成方块 —— 纯函数，在写入之前做。
 import { maskText } from './mask.mjs';
+// 重开一局（ADR-0035）：表态窗口开没开、谁在下一局里、下一局怎么复位
+import { againIds, resetForNext, windowOpen } from './restart.mjs';
 // judgeGuess 还住在 js/room.mjs（22 名再导出面之一，`export function` 是函数声明 → 提升，
 // 循环 import 安全）；搬过来会让本模块超 300 行，所以只 import 不搬。
 import { judgeGuess } from '../room.mjs';
@@ -119,6 +121,41 @@ async function guess(ctx, room, msg) {
 async function ready(ctx, room, msg) {
   const { pid, player, body } = msg;
   if (!player) return { status: 400, body: { error: '你不在这个房间里' }, changed: false };
+  // 结算阶段（表态窗口开着）：「准备」的意思是「我要参加下一局」（ADR-0035）。
+  // 本局玩家都准备好了 ⇒ 把没表态的人移出房间 ⇒ 复位 ⇒ 按移出之后的房间判能不能起跑。
+  if (windowOpen(room)) {
+    const ids = againIds(room);
+    if (!ids.includes(pid)) {
+      return { status: 400, body: { ok: false, error: '这一局你不在里面' }, changed: false };
+    }
+    const want = typeof body?.ready === 'boolean' ? body.ready : !room.ready.has(pid);
+    const changed = want !== room.ready.has(pid);
+    if (want) room.ready.add(pid);
+    else room.ready.delete(pid);
+    if (changed) {
+      addLog(room, `${player.name} ${want ? '准备好了' : '取消了准备'}`, want ? 'ready' : 'cancel', pid, true);
+    }
+    if (!ids.every((id) => room.ready.has(id))) {
+      return { status: 200, body: { ok: true, waiting: '等本局的人都准备好', state: ctx.snapshot(room, pid) }, changed: true };
+    }
+    // 先移人，再判条件：没表态的人不在下一局里（哪怕他还在线、还占着名字）
+    ctx.flow.dropNonVoters(room);
+    resetForNext(room);
+    addLog(room, '新一局开始，大家再准备一次');
+    const balance = canStart(room);
+    if (!balance.ok) {
+      // 起不来就留在大厅等人（ADR-0035）：人不够就明说缺什么，别把人踢了又不说
+      const tail = room.mode === 'solo' ? '' : '，等人数配平了再开始';
+      addLog(room, `都准备好了，但${balance.why}${tail}`);
+      return { status: 200, body: { ok: true, waiting: balance.why, state: ctx.snapshot(room, pid) }, changed: true };
+    }
+    const r = await ctx.game.startGame(room, {});
+    if (!r.ok) {
+      return { status: 200, body: { ok: false, error: r.error, state: ctx.snapshot(room, pid) }, changed: true };
+    }
+    addLog(room, '大家都准备好了，比赛开始');
+    return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: true };
+  }
   if (room.phase === 'lobby') {
     // 大厅里：点一下算准备，再点一下取消；大家都准备好了就开始比赛。
     // 带 `ready: true/false` 就按它办（脚本/测试要幂等，别被 toggle 反着来）
@@ -219,58 +256,24 @@ async function chorus(ctx, room, msg) {
   return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: true };
 }
 
-// 结算页：每人表态「再来一局」还是「退出比赛」，大家都表完态就重开。
+// 结算页：每人表态「再来一局」（= 参加下一局）还是「离开房间」（自己走人）。
+// 表态窗口 30 秒：到点还没表态的人按「离开房间」算（ADR-0035，窗口由时钟收）。
 async function rematch(ctx, room, msg) {
   const { pid, player, body } = msg;
   if (!player) return { status: 400, body: { error: '你不在这个房间里' }, changed: false };
   const choice = body?.choice === 'quit' ? 'quit' : 'again';
   if (choice === 'quit') {
-    // 选「退出比赛」就是直接走人，不用等别人表态
+    // 选「离开房间」就是直接走人，不用等别人表态
     room.rematch.delete(pid);
-    // 3c-4：leave 原来在「人都走了」那一支才落盘 → changed 由领域函数上报（这里原来没有 action 体内的 save）
-    // 4a：leave 统一返 { changed } —— 这里取 changed，语义与原来那支「只有 true/false」的返回逐字一致
-    const left = ctx.flow.leave(room, pid);
-    return { status: 200, body: { ok: true, left: true, state: null }, changed: !!left.changed };
+    ctx.flow.leave(room, pid, { logText: `${player.name} 离开了房间` });
+    // 一定要广播：他走了，房里的人得看见 —— 不广播的话，已经回大厅的人还看着旧名单
+    // （原来这里只在「房间被删掉」时才广播 ⇒ 大厅里的名单不更新，GTS-9）
+    return { status: 200, body: { ok: true, left: true, state: null }, changed: true };
   }
   room.rematch.set(pid, choice);
-  addLog(room, `${player.name} 选择了${choice === 'quit' ? '退出比赛' : '再来一局'}`);
-  const online = [...room.players.values()].filter((p) => p.online);
-  const allVoted = online.length > 0 && online.every((p) => room.rematch.has(p.id));
-  if (allVoted) {
-    const quitters = [...room.rematch.entries()].filter(([, v]) => v === 'quit').map(([id]) => id);
-    for (const id of quitters) ctx.flow.leave(room, id);
-    room.rematch.clear();
-    // 队伍保留、比分清零，回到准备大厅
-    room.score = { red: 0, blue: 0 };
-    room.playerScores.clear();
-    room.solvedCount.clear();
-    room.playerTimes.clear();   // 总用时也清零（跟比分一起回到新一局）
-    room.leftScores.clear();    // 已离场的人留下的分也清零（他是上一局的人，ADR-0032）
-    room.songIndex = 0;
-    room.round = 1;
-    room.phase = 'lobby';
-    room.ready.clear();
-    room.countdownUntil = 0;
-    room.countdownDone = false;
-    room.bidDeadline = 0;
-    room.bids = { red: null, blue: null };
-    room.bidBy = { red: '', blue: '' };
-    room.lastBidder = null;
-    room.winner = null;
-    room.activeSide = null;
-    room.transferred = false;
-    room.solved = null;
-    room.failedAll = false;
-    room.songId = null;
-    room.songKey = '';
-    room.chorusAt = null;
-    room.startAt = 0;
-    room.nextStartAt = null;   // 下一段还没定（ADR-0001：没有下一段）
-    room.dur = 0;
-    room.soloCorrect = [];
-    room.settled = false;          // 结算收起来：新的一局从头开始
-    addLog(room, '新一局开始，大家再准备一次');
-  }
+  addLog(room, `${player.name} 选择了再来一局`);
+  // 第一个表态的人：结算时离线的人直接请出去（他没法表态，也没法参加下一局）
+  if (againIds(room).length === 1) ctx.flow.dropOffline(room);
   // 3c-4：原来这里会落盘 → 收敛后由 router 统一落盘
   return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: true };
 }

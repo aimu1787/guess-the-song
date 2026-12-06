@@ -18,8 +18,10 @@ import { randomBytes } from 'node:crypto';
 import {
   addLog, addChat, clampInt, clock, durationFor, isPractice, nameKey, newSecret, other, randomStartSec, seatOfSecret, solversOf, segmentCount,
 } from './state.mjs';
+// 重开一局（ADR-0035）：「谁该被移出房间」的判定在 restart.mjs，动作在本模块
+import { nonVoterIds } from './restart.mjs';
 import {
-  CLAIM_MS, GUESS_MS, PLAY_GAP_MS,
+  CLAIM_MS, GUESS_MS, PLAY_GAP_MS, REMATCH_WINDOW_MS,
   SOLO_SWITCH_LEAD_MS,
 } from '../room-protocol.mjs';
 // 分档计分（ADR-0014）
@@ -159,6 +161,9 @@ export function createFlow(ctx) {
   // 3c-4：返回 changed —— true = 这一支原来会落盘，false = 不会。
   // opts.reaped：这张座位是**超时回收**的（ADR-0031），不是人自己点了离开 ——
   //   日志换个说法，而且**不删房间**：空房间由回收器管（先退回大厅，再留 12 小时）。
+  // opts.logText：自己写的日志整句（移出房间 / 30 秒没选自动离开，这两种说法不一样）。
+  // opts.reason：为什么要走（'moved' | 'timeout'）—— 走之前先给这条 SSE 递一个
+  //   「left」事件，客户端据此显示「你被移出房间」还是「30 秒没选，已自动离开房间」。
   function leave(room, pid, opts = {}) {
     const p = room.players.get(pid);
     if (!p) return { changed: false };
@@ -184,11 +189,20 @@ export function createFlow(ctx) {
     // 走掉的人不该继续占着「该谁定起点」
     if (room.claimTurnId === pid) room.claimTurnId = '';
     const res = room.clients.get(pid);
-    if (res) { try { res.end(); } catch {} }
+    if (res) {
+      try {
+        // 要走之前先把「为什么」告诉这一条连接：客户端收到就自己回建房页，
+        // 不用等断线以后再去猜（ADR-0035）。
+        if (opts.reason) res.write(`event: left\ndata: ${JSON.stringify({ reason: opts.reason })}\n\n`);
+        res.end();
+      } catch {}
+    }
     room.clients.delete(pid);
-    addLog(room, opts.reaped
-      ? `${p.name} 掉线太久，座位收回了`
-      : (room.mode === 'solo' ? `${p.name} 离开了房间` : `${p.name} 离开了${room.sides[p.side].name}`), 'leave', p.id);
+    addLog(room, opts.logText
+      ? opts.logText
+      : (opts.reaped
+        ? `${p.name} 掉线太久，座位收回了`
+        : (room.mode === 'solo' ? `${p.name} 离开了房间` : `${p.name} 离开了${room.sides[p.side].name}`)), 'leave', p.id);
     // 队长走了就顺位接班：队长就是队里第一个人，剩下的自动顶上
     if (room.phase !== 'lobby' && room.sides[p.side].members.length === 0 && room.activeSide === p.side) {
       room.activeSide = other(p.side);
@@ -208,6 +222,40 @@ export function createFlow(ctx) {
       return { changed: true };      // 3c-4：这一支原来会落盘 → changed = true
     }
     return { changed: false };       // 3c-4：这一支没落盘 → changed = false
+  }
+
+  // 结算时离线的人：移出房间（ADR-0035）
+  // 别人选了「再来一局」时就把他们请出去：离线的人没法表态，也没法参加下一局，
+  // 把他留在房里只会占着名字、让大厅里的名单看着还有人。
+  function dropOffline(room) {
+    const gone = [];
+    for (const p of [...room.players.values()]) {
+      if (p.online) continue;
+      leave(room, p.id, { logText: `${p.name} 不在线，被移出房间`, reason: 'moved' });
+      gone.push(p.id);
+    }
+    return gone;
+  }
+
+  // 没表态的人：移出房间（ADR-0035）
+  // opts.timeout = 表态窗口到点（这时候的说法是「30 秒没选，自动离开」）；
+  // 不带 = 起跑那一刻（这时候的说法是「没选再来一局，被移出」）。
+  function dropNonVoters(room, opts = {}) {
+    const gone = [];
+    for (const id of nonVoterIds(room)) {
+      const p = room.players.get(id);
+      if (!p) continue;
+      // 离线的人跟「没选」不是一回事：他没法表态，说法也不该是「自动离开」
+      const logText = !p.online
+        ? `${p.name} 不在线，被移出房间`
+        : (opts.timeout
+          ? `${p.name} ${REMATCH_WINDOW_MS / 1000} 秒没选，自动离开了房间`
+          : `${p.name} 没选「再来一局」，被移出房间`);
+      const reason = (!p.online || !opts.timeout) ? 'moved' : 'timeout';
+      leave(room, id, { logText, reason });
+      gone.push(id);
+    }
+    return gone;
   }
 
 
@@ -422,7 +470,7 @@ export function createFlow(ctx) {
   }
 
   return {
-    join, leave, dropRoom, prepareSoloSegments, beginSoloGuessing, nextSoloSegment, resegmentSolo,
+    join, leave, dropRoom, dropOffline, dropNonVoters, prepareSoloSegments, beginSoloGuessing, nextSoloSegment, resegmentSolo,
     placeBid, setClaimTurn, award, beginGuessing, toChorus,
   };
 }

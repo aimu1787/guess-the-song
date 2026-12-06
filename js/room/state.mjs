@@ -84,7 +84,7 @@ export function standingsOf(room) {
   return list;
 }
 
-// 结算页的「再来一局 / 退出比赛」表态：谁点了什么、还差几个人
+// 结算页的「再来一局 / 离开房间」表态：谁点了什么、还差几个人
 export function rematchOf(room, pid) {
   const votes = {};
   let again = 0, quit = 0;
@@ -304,6 +304,8 @@ export function makeRoom(opts = {}) {
     soloCorrect: [],          // 单排模式：这一首已经答对的人（每人一份：得了多少分、用了几秒）
     nowPoints: 0,             // 「现在猜对得几分」—— 单排猜歌阶段，随用时往下掉（ADR-0014）
     rematch: new Map(),       // pid → 'again' | 'quit'（结算页的表态）
+    rematchDeadline: 0,       // 表态窗口什么时候到点（服务端时钟的绝对毫秒；0 = 窗口没开）
+                               // 窗口开着 = 结算页正在收表态（ADR-0035）
     songIndex: 0,            // 第几首（0 起）
     songId: null,            // 不透明的歌曲 id（客户端拿它换音频，别把文件名泄出去）
     songKey: '',            // 同一首歌稳定的缓存键（不泄露文件名）

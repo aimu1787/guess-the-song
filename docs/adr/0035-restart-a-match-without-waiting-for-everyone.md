@@ -19,12 +19,13 @@ GTS-9 的诉求：单排模式结算页点「再来一局」之后**不等房间
 - 表态的人**回大厅**，并且**还要再点一次「准备」**才起跑 —— 起跑开关始终是那颗「准备」（现状的大厅流程不变）。
 - 窗口没关之前，没表态的人**继续停在结算页**上，可以反悔改选「再来一局」（窗口到起跑那一刻为止）。
 
-### 三、移出发生在起跑的那一刻
+### 三、移出发生在起跑的那一刻（结算时已经离线的人更早移）
 
 - 新一局起跑的那一刻，没表态的人被**移出房间**（服务端做的事；不是他自己走的）。
 - **无条件**：拍卖模式里，移完之后两队配不平也照移 —— 房间卡住等人（见五）。把人留着的唯一理由是「他还能反悔」，而不是「移完配不平」。
 - **移出必须发生在「这一轮该等的人」名单算出来之前**（ADR-0018）：被移的人不能算进这一轮，否则这一轮会一直等他报到、局卡住。
 - 被移出的人：回建房页，并看到一句原因说明（「这一局重新开始了，你被移出了房间」）。他随后还能当新人再进来。
+- **例外：结算时已经离线的人，在别人选「再来一局」的那一刻就被移出**（不用等到起跑）。他没法表态、也没法参加下一局，留着只会占着名字、让大厅的名单看着还有人。
 
 ### 四、起跑条件按「移出之后房里的人」判
 
@@ -48,9 +49,20 @@ GTS-9 的诉求：单排模式结算页点「再来一局」之后**不等房间
 
 ## Consequences
 
-- **服务端**：`rematch` 的语义从「等全员表态」变成「记下表态 + 开一个 30 秒窗口」；房间多两个状态：窗口截止时间与**本局玩家**集合。`canStart` 的人数口径从「房里在线的人」变成「移出之后房里的人」（也就是本局玩家）；「准备」要能在结算阶段被本局玩家按下（现在只在大厅相位的 lobby 分支里认）。
+- **服务端**：`rematch` 的语义从「等全员表态」变成「记下表态 + 开一个 30 秒窗口」；房间多两个状态：窗口截止时间（`room.rematchDeadline`）与**本局玩家**集合（`room.rematch` 里值为 `'again'` 的人）。`canStart` 的人数口径从「房里在线的人」变成「移出之后房里的人」（也就是本局玩家）；「准备」要能在结算阶段被本局玩家按下（现在只在大厅相位的 lobby 分支里认）。
 - **客户端**：结算页多一个 30 秒倒计时；「退出比赛」这一整套文案统一改成「离开房间」（`solo.html:291`、`bid.html:323`、`js/tips.mjs:80`、`js/room-page/arena.mjs:265`、`js/room-page/wiring.mjs:237,239`、`js/hotkeys.mjs:50`、确认框「确定退出比赛吗？」、`js/room/actions-play.mjs:219` 的日志等）；大厅里那颗「准备」的可用判据不能再用「相位不是 lobby 就置灰」（`js/room-page/arena.mjs:122`），要改看本局玩家与准备状态。
-- **被移出的人怎么知道自己被移了**：服务端移人时会断掉他的 SSE（`js/room/flow.mjs:73-74`），所以客户端只能靠「快照里没有我」判断（`js/room-page/page.mjs:64-68` 已有类似判据）；提示语要能区分「你被移出房间」与「房间没了」。
+- **被移出的人怎么知道自己被移了**：服务端移人时会断掉他的 SSE（`js/room/flow.mjs:73-74`），所以客户端不能只看「快照里没有我」（那跟「房间没了」分不开）。**做法：断之前先递一帧 `event: left`**（`data: {"reason":"moved"|"timeout"}`）⇒ 客户端据此清身份、回建房页、给一句原因说明。`reason` 有两种：`'moved'`（被别人请出去）与 `'timeout'`（30 秒没选，服务端替他按了「离开房间」）。
 - **文案**：结算页那句「选「再来一局」留在这个房间等大家一起重开；选「退出比赛」直接离开」要改；大厅里「等其他人表态」那句要改。
-- **术语**：`GLOSSARY.md` 加「本局玩家」「移出房间」两条，「离开房间」的三个入口改成同一个名字。
-- **SPEC**：`js/room/SPEC.md:207-210` 与 `js/room-page/SPEC.md` 里关于「再来一局」等全员表态的描述要改写。
+- **术语**：`GLOSSARY.md` 加「本局玩家」「移出房间」「表态窗口」三条，「离开房间」的三个入口改成同一个名字。
+- **SPEC**：`js/room/SPEC.md` 的「结算与重开」小节与 `js/room-page/SPEC.md` 里关于「再来一局」等全员表态的描述要改写。
+
+## 实现落点（2026-12-06 已实现）
+
+- **新模块 `js/room/restart.mjs`**（纯 helper，不占 `ctx` 成员 —— `js/room/SPEC.md` 的 ctx 成员清单是冻结的）：`windowOpen(room)`（`room.rematchDeadline > 0`）、`openWindow(room, now)`（开窗：设截止时间、清 `rematch` 与 `ready`、写日志）、`againIds(room)`（本局玩家）、`nonVoterIds(room)`（没表态的人）、`resetForNext(room)`（复位成大厅状态）。
+- **开窗的两个时机**：单排在最后一首的副歌里弹结算时（`js/room/clock.mjs`）、拍卖在歌放完进 `done` 相位时（`js/room/game.mjs` 的 `advanceToNextSong`）。`REMATCH_WINDOW_MS = 30000` 放在 `js/room-protocol.mjs`（常量单点，不变量 2）。
+- **窗口到点**：`js/room/clock.mjs` 的 `tick()` 看到 `now >= room.rematchDeadline` ⇒ `dropNonVoters(room, { timeout: true })` ⇒ 房间还在就 `resetForNext(room)`，回大厅等人。
+- **移人**：`js/room/flow.mjs` 加 `dropOffline(room)` 与 `dropNonVoters(room, opts)`，都走 `leave(room, pid, { logText, reason })` —— `leave` 在断 SSE **之前**先递那帧 `event: left`。
+- **起跑**：`js/room/actions-play.mjs` 的 `ready` action 在 `windowOpen(room)` 时单独分支 —— 只有本局玩家能按准备，全员按好 ⇒ 移出没表态的人 ⇒ `resetForNext` ⇒ **按移出后的房间**判 `canStart` ⇒ 够了才 `startGame`。
+- **快照**：多一个顶层键 `rematchDeadline`（客户端倒计时认它；快照字段只许加，不变量 1）。
+- **客户端**：`js/room-page/net.mjs` 认 `event: left`（`handleLeft()`：清身份 ⇒ `hooks.onLeft(reason)`）；`js/room-page/boot.mjs` 两页接 `onLeft` ⇒ 回建房页并用 `?left=` 带原因；`js/room-page/arena.mjs` 的 `renderSettle` / `renderLobby` / `tickExtra` 写按钮文案、准备键的可用判据与两处倒计时。
+- **顺带修的两个毛病**：① 别人选「离开房间」时房间不广播（`changed: !!left.changed` ⇒ 房里还有人就不广播）⇒ 大厅里的名单不更新；② 结算时离线的人占着名字与位置，一直等到下一局才被移出。

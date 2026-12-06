@@ -17,13 +17,15 @@ import {
 import {
   AWAIT_LOAD_MS, BID_WINDOW_MS, CLAIM_MS, COUNTDOWN_MS, MAX_ROUNDS,
 } from '../room-protocol.mjs';
+// 表态窗口与复位（ADR-0035）：窗口开在结算那一刻，到点没表态的人被移出房间
+import { openWindow, resetForNext } from './restart.mjs';
 // 分档计分（ADR-0014）：「现在猜对得几分」的定义在 js/score-ladder.mjs
 import { nowPointsOf } from '../score-ladder.mjs';
 
 export function createClock(ctx) {
   // 同名解构：分支体逐字搬自 js/room.mjs 的 tick，调用点只多一个 now 实参（3d 注入面）。
   const {
-    beginSoloGuessing, nextSoloSegment, placeBid, setClaimTurn, award, beginGuessing, toChorus,
+    beginSoloGuessing, nextSoloSegment, placeBid, setClaimTurn, award, beginGuessing, toChorus, dropNonVoters,
   } = ctx.flow;
   const { advanceToNextSong } = ctx.game;
   const { prepareNextSong } = ctx.songs;
@@ -36,6 +38,17 @@ export function createClock(ctx) {
     // （落盘点不许新增 ⇒ 借时钟这一拍，不另开一处。）
     if (room.nextSongMetaDirty) {
       room.nextSongMetaDirty = false;
+      changed = true;
+    }
+    // 表态窗口到点（ADR-0035）：没表态的人自动离开房间，房间复位回大厅等人重新准备。
+    // 放在分支链前面：复位把相位改回 lobby，后面的分支就都不会命中了。
+    if (room.rematchDeadline && now >= room.rematchDeadline) {
+      room.rematchDeadline = 0;
+      dropNonVoters(room, { timeout: true });
+      if (room.players.size > 0) {
+        resetForNext(room);
+        addLog(room, '新一局开始，大家再准备一次');
+      }
       changed = true;
     }
     if (room.phase === 'bidding' && !room.countdownDone && room.countdownUntil && now >= room.countdownUntil) {
@@ -123,7 +136,8 @@ export function createClock(ctx) {
           } else if (now >= room.settleAt) {
             room.settleAt = 0;
             room.settled = true;
-            addLog(room, '比赛结束');
+            // 结算浮层盖上来了 ⇒ 开表态窗口：30 秒内选「再来一局」或「离开房间」（ADR-0035）
+            openWindow(room, now);
             changed = true;
           }
         }

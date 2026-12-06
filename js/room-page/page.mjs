@@ -61,7 +61,7 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     // 相位换了就**立刻**把顶栏倒计时清掉（理由见 clearCountdownSlot）
     if (!deadlineOf(s)) clearCountdownSlot();
 
-    // 选了「退出比赛」的人：服务器把他移出房间了，回建房页
+    // 选了「离开房间」的人：服务器把他移出房间了，回建房页
     if (h.getMyRematchVote() === 'quit' && s.phase !== 'done' && !h.isInRoom(s)) {
       h.onQuitGone();
       return;

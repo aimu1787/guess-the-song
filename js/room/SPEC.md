@@ -146,7 +146,7 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:67
   - **带了凭据**：服务端按凭据找座位 —— **找得到 ⇒ 就是这个座位**（置在线、**不改名、不换队、凭据不换发**；同一浏览器刷新页面、关掉又打开，都走这条路）；**找不到 ⇒ 401「身份失效了，请重新进房间」**（手里那张通行证过期了：比如这个座位被别人接管过、凭据已被换发；或者这个座位已经被回收掉了 —— 不变量 16）。
   - **没带凭据**：按 `clientId` 找座位。找到座位时：**座位还连着（还有活的 SSE 连接）、又不是同一个 pid 回来 ⇒ 409「这个浏览器已经在房间里了」**（同一个浏览器的第二个标签页）；**座位没连接了 ⇒ 接管那个座位**（**接管时换发一张新凭据**，旧持有者立刻作废 ⇒ 旧标签页变僵尸这件事到此为止）；**同一个 pid 回来（刷新页面）⇒ 放行**。**「有没有人」看连接，不看座位上那个 online 标记**（ADR-0028）—— 进房时先按连接对一次账（`js/room/flow.mjs` 的 join：标记是「在线」却没有活的连接 ⇒ 当它是离线）⇒ 只进房没连上（脚本、或连上之前就断了）的座位不会被永远卡成「有人」，持座的人也回得来。**回房不改名、不换队**（名字是座位的属性；要改走「离开房间 → 改名 → 重新进」）。找不到座位才新开一个：**这个人之前在这个房间离场过（`leftScores` 里有他）⇒ 把分拿回来，队也回他离开时的那支队**（不变量 17，服务端覆盖客户端选的队）；再先过**练习房只容一个人**（ADR-0015，房里已经有人时 400「这是练习房，已经有人在练了」；自己回来走上面那条「认座位」的路，不受这条限制 —— 老代码把房主自己挡在门外），再过**名字唯一**（ADR-0029：重名 ⇒ 409「「X」这个名字被占了，换一个吧」；比较口径 trim → NFKC → 忽略大小写，单点实现是 `js/room/state.mjs` 的 `nameKey()`；**离线的人也算占名**）。
   - **响应必须带 `roomId` 与 `secret`**（漏了 `roomId` 客户端会去开 `/api/room/undefined/events` → 404 → 立刻断开且看不出原因；漏了 `secret` 客户端下一条请求就 401）。**座位在不在**看 SSE 连接：连接建起来时置在线、连接断了才置离线（`js/room/router.mjs` 的 `events` 分支）；**进房时那个标记只是先摆着**（建房时人还没连上，练习模式要靠它开赛）⇒ 拿它做判断前先按连接对一次账。
-- **`leave`**：清 `ready` / `loaded` / `claimTurnId`；**房主走了把 `room.ownerId` 交给还在房间里的第一个人**（日志「X 成了新房主」）；一个人不剩就 `rooms.delete(room.id)` 并丢掉这个房间的 WebDAV 会话。**这个人的分挪进 `room.leftScores`**（分跟着人走，队伍总分不动；不变量 17）。页面侧**先弹确认框**（用户点「取消」就不走这一步），确认后清 `sessionStorage` 里的房间号与身份并回建房页。**超时回收走的不是这条路**（不变量 16）：回收器调 `leave(room, pid, {reaped: true})` ⇒ 日志写「X 掉线太久，座位收回了」，而且**不删房间**（空房间先退回大厅、留 12 小时）；分同样挪进 `leftScores`（两种离场不区分）。
+- **`leave`**：清 `ready` / `loaded` / `claimTurnId`；**房主走了把 `room.ownerId` 交给还在房间里的第一个人**（日志「X 成了新房主」）；一个人不剩就 `rooms.delete(room.id)` 并丢掉这个房间的 WebDAV 会话。**这个人的分挪进 `room.leftScores`**（分跟着人走，队伍总分不动；不变量 17）。页面侧**先弹确认框**（用户点「取消」就不走这一步），确认后清 `sessionStorage` 里的房间号与身份并回建房页。**超时回收走的不是这条路**（不变量 16）：回收器调 `leave(room, pid, {reaped: true})` ⇒ 日志写「X 掉线太久，座位收回了」，而且**不删房间**（空房间先退回大厅、留 12 小时）；分同样挪进 `leftScores`（两种离场不区分）。**「移出房间」也走这条路**（ADR-0035）：`leave(room, pid, { logText, reason })` —— `logText` 写自己那句日志、`reason` 决定给那条 SSE 递什么 `event: left`（`'moved'` 被移出 / `'timeout'` 30 秒没选）。
 - **`side`**：进队 / 换队。**第一个进队的人是队长**；队长可改本队队名，队长离开后后面的人依次接任。点队伍按钮**只高亮、不 join**（以前点队伍就进房、再点「加入房间」又 join 一次 → 同名两个身份），真正进房是 `join`。
 - **`rename`**：改队名，改完双方都看到新名字；**输入框正在编辑时不能被状态推送覆盖**（否则改名永远发不出去）。
 - **`start`**：`startGame()` 有进门同步落锁（`js/room/game.mjs:17` 闸门 / `:18` 落锁 / `:64` finally 解锁），第二个并发 `start` 拿到「正在开局，等一下就好」。
@@ -220,10 +220,16 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:67
 ## 结算与重开
 
 - **单排结算**：规定的首数放完 → 列出每个人的总分与名次（分数 → **总用时** → 猜对首数 → 昵称），标出本局最高分，**自己那一行整行高亮**（`li.me`）。每行带「总用时 x.x 秒」（`playerScores[].timeMs`）。**练习模式不结算**（ADR-0015）：它没有首数上限 ⇒ 永远不到「放完」那一刻 ⇒ 不弹结算浮层；想结束就用顶栏的「离开」。
-- **「再来一局」点了立刻回大厅**：结算浮层收起、按钮变灰写「等其他人表态」、`#readyLine` 写「你选了「再来一局」，等其他人表态…（已表态 N/M 人）」；`backToLobby` 由 `rematch.myVote === 'again'` 恢复（刷新也还在大厅）；比分清零；**在线的人都表完态才重开**（重开时 `room.settled = false`，否则旧结算会盖在新大厅上）。
-- **「退出比赛」立即离开**：`case 'rematch'` 带 `choice:'quit'` → 服务端**立刻** `leave(room, pid)` 并回 `{ ok: true, left: true }`，页面清 `sessionStorage` 直接回建房页（**不等别人表态**）。
+- **结算浮层一出现就开表态窗口**（ADR-0035）：`openWindow(room, now)` 把 `room.rematchDeadline` 设成 `now + REMATCH_WINDOW_MS`（30 秒），清 `room.rematch` 与 `room.ready`，日志写「比赛结束，30 秒内可以选「再来一局」或「离开房间」」。单排在最后一首的副歌里弹结算时开窗（`js/room/clock.mjs`），拍卖在歌放完进 `done` 相位时开窗（`js/room/game.mjs` 的 `advanceToNextSong`）。**窗口开着** = `room.rematchDeadline > 0`（`js/room/restart.mjs` 的 `windowOpen`）。
+- **「再来一局」＝参加下一局**（不是「等大家一起重开」）：`case 'rematch'` 带 `choice:'again'` → 记进 `room.rematch`（值 `'again'`）⇒ 他就是**本局玩家**（`againIds(room)`：值为 `'again'`、还坐在房里的人）。点了立刻回大厅等着（`backToLobby` 由 `rematch.myVote === 'again'` 恢复，刷新也还在大厅）；**回大厅后还要再点一次「准备」才起跑** —— 结算阶段那一次「准备」的意思是「我要参加下一局」，服务端在 `js/room/actions-play.mjs` 的 `ready` 分支里单独判（只有本局玩家能按）。
+- **「离开房间」立即离开**：`case 'rematch'` 带 `choice:'quit'` → 服务端**立刻** `leave(room, pid)` 并回 `{ ok: true, left: true }`，页面清 `sessionStorage` 直接回建房页（**不等别人表态**）。这一步**一定要广播**（`changed: true`）—— 不广播的话，已经回大厅的人还看着旧名单（GTS-9）。
+- **结算时离线的人**：别人选了「再来一局」时就把他们请出去（`dropOffline(room)`）—— 他没法表态，也没法参加下一局，留着只会占着名字、让大厅的名单看着还有人。
+- **窗口到点**：没表态的人按「离开房间」算 —— `js/room/clock.mjs` 的 `tick()` 看到 `now >= room.rematchDeadline` ⇒ `dropNonVoters(room, { timeout: true })`（离线的人算「不在线，被移出房间」，在线的人算「30 秒没选，自动离开了房间」）⇒ 房间还在就 `resetForNext(room)` 复位回大厅（日志「新一局开始，大家再准备一次」）。
+- **起跑那一刻才移人**：本局玩家都按了「准备」⇒ `dropNonVoters(room)`（没表态的人被移出）⇒ `resetForNext(room)` ⇒ **按移出之后的房间**判 `canStart(room)`：单排至少两人、拍卖两队都有人且人数差 ≤1；**不足就留在大厅等人**（别把人踢了又说不出为什么）⇒ 条件够了才 `startGame()`。
+- **「移出房间」怎么告诉客户端**：服务端在断那条 SSE **之前**先递一个 `event: left`（`data: {"reason":"moved"|"timeout"}`），客户端据此回建房页并写一句为什么（「这一局重新开始了，你被移出了房间」/「30 秒没选，已自动离开房间」）；顶栏那颗「离开房间」是**自己**走的，不走这条路。
 - **两个按钮先停掉副歌**：`#btnRematch` / `#btnQuitGame` 的处理函数第一件事 `settleStopped = true; player.stopPlayback();`，然后才 `await api('/rematch', …)`；`ensureChorusLoop()` 见到 `settleStopped` 直接返回（`playChorusForRoom()` 开头会把它清掉，下一局照常）。
-- **结算卡片只留一句说明**：「选「再来一局」留在这个房间等大家一起重开；选「退出比赛」直接离开」；不再带「你这一局 X 分、第 Y 名」与「还差 N 个人表态」。
+- **结算卡片只留一句说明**：「「再来一局」＝参加下一局（回大厅再点一次「准备」）；「离开房间」＝直接退出这个房间。」；不再带「你这一局 X 分、第 Y 名」与「还差 N 个人表态」。
+- **倒计时写在两处**：结算浮层上写「⭕ N 秒后自动离开房间」，大厅里写「⭕ N 秒后没表态的人会被移出房间」（客户端每 250ms 算一次，认 `snapshot.rematchDeadline`）。
 
 ## 冷启动恢复语义
 

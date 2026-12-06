@@ -79,7 +79,7 @@ export const TIPS = {
   btnScoreToggle: { text: '收起分数榜', hotkey: 'room.toggleScore' },
   btnCancelReady: { text: '撤掉准备', hotkey: 'room.primary' },
   btnRematch: { text: '再来一局', hotkey: 'room.rematch' },
-  btnQuitGame: { text: '退出比赛', hotkey: 'room.quit' },
+  btnQuitGame: { text: '离开房间', hotkey: 'room.quit' },
   roomVer: { text: '版本号：点开看更新记录' },
 
   // —— 只有拍卖页（bid.html）有的 ——

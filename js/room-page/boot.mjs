@@ -222,6 +222,13 @@ function createRoomCorrection({ els, page, toast, getRoomId, getPid, getSecret }
 /* 装配顺序（SPEC 2e 钉死的）：共用小件 → page → gate / extra → song → chorus → arena
  * → bindEvents(...) → player.bind() → startTick() → davEnvReady 链。
  * 两页的差别从入参递进去（共享模块里不许出现 if (mode === 'bid')）。 */
+// 服务端说「你走了」时，建房页上写一句为什么（ADR-0035）：
+// timeout = 30 秒没表态，系统替他按「离开房间」；moved = 被移出房间。
+function leftMessage(reason) {
+  if (reason === 'timeout') return '30 秒没选，已自动离开房间';
+  return '这一局重新开始了，你被移出了房间';
+}
+
 export function bootSolo({ createPlayer } = {}) {
   if (typeof createPlayer !== 'function') {
     throw new Error('bootSolo: 页面要把 createPlayer 递进来（js/player.js 在禁改区，js/room-page/** 不依赖它）');
@@ -264,6 +271,8 @@ export function bootSolo({ createPlayer } = {}) {
   const urlDebug = new URLSearchParams(location.search).get('debug') === '1';
   // 凭据作废被赶回来时带这个标记（ADR-0030）：建房页上写一句「身份失效了」
   const urlExpired = new URLSearchParams(location.search).get('expired') === '1';
+  // 被服务端请出房间时带这个标记（ADR-0035）：moved = 被移出房间，timeout = 30 秒没选
+  const urlLeft = new URLSearchParams(location.search).get('left') || '';
 
   // 建房页的「猜歌时长」下拉：选项按服务端的档位表填（秒数只存一份，在 room-protocol.mjs）
   fillTempoOptions(els.soloTempo);
@@ -299,6 +308,11 @@ export function bootSolo({ createPlayer } = {}) {
       onCredentialLost: () => {
         const back = urlRoom || roomId || '';
         location.replace(back ? `./solo?room=${back}&expired=1` : './solo?expired=1');
+      },
+      // 服务端把我请出去了（ADR-0035）：回建房页，写一句为什么走的
+      onLeft: (reason) => {
+        const back = urlRoom || roomId || '';
+        location.replace(back ? `./solo?room=${back}&left=${reason || 'moved'}` : `./solo?left=${reason || 'moved'}`);
       },
       onEnterRoom: () => {
         els.create.hidden = true;
@@ -438,7 +452,7 @@ export function bootSolo({ createPlayer } = {}) {
 
   // 副歌里的「暂停 / 继续」：只作用在本机（各人想停就停，互不影响）
   let chorusPaused = false;
-  // 在结算里点了「再来一局」/「退出比赛」：副歌不再响，看门狗也别把它拉起来
+  // 在结算里点了「再来一局」/「离开房间」：副歌不再响，看门狗也别把它拉起来
   let settleStopped = false;
 
   /* ---- 竞技面板：真身在 js/room-page/arena.mjs（阶段 2c 抽出来的） ----
@@ -527,6 +541,7 @@ export function bootSolo({ createPlayer } = {}) {
       if (ok) return;
       gate.openGate();
       if (urlExpired) gate.gateErr('身份失效了，请重新进房间');
+      if (urlLeft) gate.gateErr(leftMessage(urlLeft));
     });
 }
 
@@ -575,6 +590,8 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
   const urlDebug = new URLSearchParams(location.search).get('debug') === '1';
   // 凭据作废被赶回来时带这个标记（ADR-0030）：建房页上写一句「身份失效了」
   const urlExpired = new URLSearchParams(location.search).get('expired') === '1';
+  // 被服务端请出房间时带这个标记（ADR-0035）：moved = 被移出房间，timeout = 30 秒没选
+  const urlLeft = new URLSearchParams(location.search).get('left') || '';
 
   // 曲库配置：先问服务端，问完再画建房页（见 createDavEnv）
   const dav = createDavEnv(els);
@@ -606,6 +623,11 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
       onCredentialLost: () => {
         const back = urlRoom || roomId || '';
         location.replace(back ? `./bid?room=${back}&expired=1` : './bid?expired=1');
+      },
+      // 服务端把我请出去了（ADR-0035）：回建房页，写一句为什么走的
+      onLeft: (reason) => {
+        const back = urlRoom || roomId || '';
+        location.replace(back ? `./bid?room=${back}&left=${reason || 'moved'}` : `./bid?left=${reason || 'moved'}`);
       },
       onEnterRoom: () => {
         els.create.hidden = true;
@@ -795,7 +817,7 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
 
   // 副歌里的「暂停 / 继续」：只作用在本机（各人想停就停，互不影响）
   let chorusPaused = false;
-  // 在结算里点了「再来一局」/「退出比赛」：副歌不再响，看门狗也别把它拉起来
+  // 在结算里点了「再来一局」/「离开房间」：副歌不再响，看门狗也别把它拉起来
   let settleStopped = false;
 
   /* ---- 竞技面板：真身在 js/room-page/arena.mjs（阶段 2c 抽出来的） ----
@@ -907,6 +929,7 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
       if (ok) return;
       gate.openGate();
       if (urlExpired) gate.gateErr('身份失效了，请重新进房间');
+      if (urlLeft) gate.gateErr(leftMessage(urlLeft));
       if (urlRoom) {
         const savedName = lsGet(LS_NAME) || '';
         els.nameInput.value = savedName;
