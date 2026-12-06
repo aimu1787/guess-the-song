@@ -64,7 +64,9 @@ export function probeRemoteDuration(ffprobePath, sess, rel, { timeoutMs = PROBE_
 //   ffprobe 探到 ⇒ { sec, estimated: true }（估计值，差几秒是常事）；
 //   都没有 ⇒ { sec: 0, estimated: false }（「不知道」：退回客户端报歌长的老路）。
 export async function songDurationFor(ffprobePath, sess, rel, deps = {}) {
-  const cached = deps.cachedTotalFor ? deps.cachedTotalFor(rel) : cachedTotalFor(rel);
+  // ① info 缓存（**精确值**：整首解码算出来的）：现在住在整曲缓存里（ADR-0045），
+  //    认歌要带曲库身份 —— 同 rel 在两个曲库里是两首歌。
+  const cached = deps.cachedTotalFor ? deps.cachedTotalFor(sess, rel) : cachedTotalFor(sess, rel);
   if (cached > 0) return { sec: cached, estimated: false };
   const probe = deps.probeRemoteDuration || probeRemoteDuration;
   const sec = await probe(ffprobePath, sess, rel);

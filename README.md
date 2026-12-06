@@ -350,6 +350,15 @@ docker run -d --name sa-cold --restart unless-stopped \
 
 房间快照、副歌起点缓存与歌曲稳定 id 落在 SQLite，默认 `./data/guess-the-song.db`（可用 `DB_PATH` 改）。compose 路径落在宿主的 `./data/`（已 `.gitignore`），docker 路径落在命名卷。`DB_PATH=:memory:` 表示只在内存里，进程一停就全丢（测试用）。
 
+音频**只以缓存的形式落盘**，两处，都在 `./data/` 下：
+
+| 目录 | 环境变量 | 放什么 | 什么时候清 |
+|---|---|---|---|
+| `data/clips` | `CLIP_DIR` | 切好的一段一段的音频（片段） | 超过 400 个就按「最久没用」删到 300 |
+| `data/cache` | `CACHE_DIR` | 从曲库取来的**整首**音频 + 它的 `.info.json` | 超过 300 天没用就清；总量超过 5GB（`CACHE_MAX_BYTES`）就从最久没用的开始清 |
+
+两处都是**可重建的**缓存：删了服务端会重新下载、重新算（详见 [ADR-0045](docs/adr/0045-cache-whole-songs-and-cut-clips-from-them.md)）。
+
 ## 许可
 
 MIT，见 [LICENSE](LICENSE)。

@@ -1,5 +1,6 @@
 // 配置与环境：.env 解析 + 运行配置（端口 / 主机 / DAV_INSECURE）+ 曲库环境变量（DAV_ENV）+ DB_PATH
-// + 切片配置（阶段 8 · S8-3：CLIP_DIR / CLIP_MAX_FILES / CLIP_KEEP_FILES / FFMPEG_PATH）。
+// + 切片配置（阶段 8 · S8-3：CLIP_DIR / CLIP_MAX_FILES / CLIP_KEEP_FILES / FFMPEG_PATH）
+// + 整曲缓存配置（ADR-0045：CACHE_DIR / CACHE_TTL_DAYS / CACHE_MAX_BYTES）。
 //
 // **顶层零副作用**：这个模块只定义函数，不在 import 时读 .env、不改 process.env、不打印任何东西。
 // 读取与打印都由 serve.mjs 显式调用时发生（loadDotEnv → readConfig 的顺序不能颠倒：
@@ -65,6 +66,13 @@ export function readConfig({ argv = process.argv, env = process.env } = {}) {
   // 缓存产物的上限与保留线（`server/SPEC.md` 的「缓存」一节「常量写一次」）：到 400 个就按“最久没用”删到 300。
   const clipMaxFiles = Number(env.CLIP_MAX_FILES || 400);
   const clipKeepFiles = Number(env.CLIP_KEEP_FILES || 300);
+  // 整曲缓存目录（ADR-0045）：从曲库取来的**整首**音频落这里，切片段与算副歌都从它来。
+  // 两处缓存目录都是**可重建**的：删了重来，服务端下次照常下载（DB_PATH 才是唯一不可重建的落盘）。
+  const cacheDir = env.CACHE_DIR || './data/cache';
+  // 整曲缓存放多久（天）：按**最后使用时间**算 —— 300 天没再用过的整曲清掉。
+  const cacheTtlDays = Number(env.CACHE_TTL_DAYS || 300);
+  // 整曲缓存总量上限（字节）：默认 5 GB。超了就从最久没用的开始删。
+  const cacheMaxBytes = Number(env.CACHE_MAX_BYTES || 5 * 1024 * 1024 * 1024);
   // ffmpeg 可执行文件：镜像里装的是系统自带的 ffmpeg；自建环境可以指到别处。
   const ffmpegPath = env.FFMPEG_PATH || 'ffmpeg';
   // ffprobe 可执行文件：服务端**自己量歌长**用（ADR-0010：抽到歌那一刻就知道这一首多长
@@ -73,5 +81,10 @@ export function readConfig({ argv = process.argv, env = process.env } = {}) {
   // FFMPEG_PATH 不像 ffmpeg 时退回 PATH 里的 ffprobe。
   const ffprobePath = env.FFPROBE_PATH
     || (ffmpegPath.endsWith('ffmpeg') ? ffmpegPath.replace(/ffmpeg$/, 'ffprobe') : 'ffprobe');
-  return { port, host, davEnv, davEnvOn, dbPath, clipDir, clipMaxFiles, clipKeepFiles, ffmpegPath, ffprobePath };
+  return {
+    port, host, davEnv, davEnvOn, dbPath,
+    clipDir, clipMaxFiles, clipKeepFiles,
+    cacheDir, cacheTtlDays, cacheMaxBytes,
+    ffmpegPath, ffprobePath,
+  };
 }

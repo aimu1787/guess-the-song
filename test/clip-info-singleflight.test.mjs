@@ -10,6 +10,9 @@ import { join } from 'node:path';
 // 切片缓存目录指到临时目录：测试别把东西写进仓库的 data/。
 const cacheDir = mkdtempSync(join(tmpdir(), 'gts-clip-info-'));
 process.env.CLIP_DIR = cacheDir;
+// 整曲缓存目录（ADR-0045：info 与整曲都落这儿）同样指到临时目录。
+const songCacheDir = mkdtempSync(join(tmpdir(), 'gts-song-cache-'));
+process.env.CACHE_DIR = songCacheDir;
 
 const { infoJob } = await import('../server/clip.mjs');
 
@@ -59,4 +62,7 @@ test('不同的歌各算各的：单飞是按歌来的，不是全局一次', as
   assert.notEqual(a.total, b.total);
 });
 
-test.after(() => { rmSync(cacheDir, { recursive: true, force: true }); });
+test.after(() => {
+  rmSync(cacheDir, { recursive: true, force: true });
+  rmSync(songCacheDir, { recursive: true, force: true });
+});
