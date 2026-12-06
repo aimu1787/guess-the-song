@@ -35,6 +35,9 @@ import { clockSkewOf } from './clock.mjs';
 import { chorusWindow, CLIP_BYTES_PER_SEC, CLIP_MAX_BYTES } from '../chorus-core.js';
 // 封面地址：揭底那一刻与副歌装歌那一刻都要写，两处地址必须逐字相同（见 cover-url.mjs）
 import { coverUrl } from './cover-url.mjs';
+// 排查埋点：把「新一轮开始 → 装进播放器 → 报加载好 → 出声」这条链摊成时间线。
+// 默认就打控制台（每行带 [trace] 前缀），想安静就 URL 带 ?trace=0。详见 js/trace.js。
+import { trace } from '../trace.js';
 
 // 问服务端「这一首能不能切片」（?info=1）的上界，毫秒。**唯一权威处是
 // `js/room-page/SPEC.md` 的 `CLIP_INFO_TIMEOUT_MS` 声明**（那里写清了取这个值的理由与代价）；
@@ -369,6 +372,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   const PIPE_MAX_TRIES = 3;     // 一块取不到 ⇒ 试三次还不成 ⇒ 跳过这一块（不谎报「加载好」）
   const PIPE_RETRY_MS = 2000;   // 退避：快照每 400ms 一份，不退避就是每份都重取一趟
   const pipes = { cur: null, next: null };
+  // 埋点用：上一次见到的相位（变了就记一笔 ⇒ 时间线能看出揭底→开赛→猜歌的间隔）。
+  let lastPhase = '';
 
   // 排到**这一条**链上（ADR-0039）：链上排在前面的先取完 ⇒ 同一首歌的四块按顺序取；
   // 别的歌不在这儿排队（下一首不用等当前这一首的副歌片段）。
@@ -442,10 +447,14 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     st.busy = true;
     st.at = Date.now();
     const total = Math.round(Number(kind === 'cur' ? s.songDuration : s.nextSongDuration) || 0);
+    // 这一步在等什么、等了多久：链上的排队 + 下载都算在里面。
+    const stepT0 = Date.now();
+    trace('room.pipeline 开始', { chain: kind, song: songId, part, t: win ? win.t : null, d: win ? win.d : null });
     const p = enqueueChain(`${kind}|${songId}`, () => (part === 'chorus'
       ? prefetchChorusClipOf(s, songId, kind === 'cur' ? s.songDuration : s.nextSongDuration)
       : prefetchSegmentFor(s, songId, win, segKey(songId, win), { totalSec: total })));
     p.then((r) => {
+      trace('room.pipeline 完成', { chain: kind, song: songId, part, r, ms: Date.now() - stepT0 });
       st.busy = false;
       if (r === 'ok') {
         // 这一块的字节真在手里了 ⇒ 报一声「加载好了」（带 part）
@@ -468,6 +477,11 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   /* ================= 播放同步 ================= */
   function syncPlayback(s, prev) {
     if (!s) return;
+    // 相位变了就记一笔：揭底（chorus）→ 开赛（starting）→ 猜歌（guessing）的时间线靠它拼出来。
+    if (s.phase !== lastPhase) {
+      trace('room.相位变了', { phase: s.phase, song: s.songId, nextSongId: s.nextSongId, nextSongAt: s.nextSongAt, countdownUntil: s.countdownUntil });
+      lastPhase = s.phase;
+    }
     // 播放 key：变了才重新取歌 / 重新起播（同一首歌换段时 key 也要变）
     const key = playbackKey(s);
     if (s.phase === 'guessing' && s.songId) {
@@ -483,6 +497,11 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         if (key !== songKey) {
           const sameSong = h.isSameSong ? !!h.isSameSong(songKey, s) : false;
           songKey = key;
+          // 新一轮：这一刻就是「用户看到猜歌页面的那一刻」⇒ 从这儿往后每一毫秒都算「等」。
+          trace('room.新一轮开始', {
+            song: s.songId, startAt: s.startAt, dur: s.dur, segmentMs: s.segmentMs,
+            guessStartAt: s.guessStartAt, phase: s.phase, sameSong,
+          });
           if (sameSong) resumeSegment(s);
           else loadRoomSong(s);
         }
@@ -597,6 +616,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // （连 46 秒的副歌片段）会提前一整轮跑到本轮的猜歌阶段去 ——
     // 提前下那么多字节，等于提前把上一轮还没听完的带宽吃掉了。
     if (s.phase === 'chorus') {
+      trace('room.prepNextSong 下一首流水线开跑', { nextSongId: s.nextSongId });
       Promise.resolve(durP).then(() => {
         // 用**最新**快照：等这一趟的工夫快照可能又换了（歌换了 ⇒ 歌号变了 ⇒ 取错歌）。
         // 最新快照里没有下一首（还在等）⇒ 就用手上这份。
@@ -645,7 +665,9 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // 这一首还没装上（取音频失败 / 正在重试）：先别出声，等重试装好了再说
     const loadP = roomAudio.preload(s);
     currentFetch = loadP.catch(() => {});
+    trace('room.loadRoomSong 等装歌', { song: s.songId });
     if (!await loadP) {
+      trace('room.loadRoomSong 装不上', { song: s.songId });
       // 装不上 ⇒ 这一段暂时没声（roomAudio 自己会重试），但**不许把后面的预取一起带走**：
       // 下一段与副歌片段是这一题后面要用的 —— 一句 return 把它们一起消掉，
       // 换段那一刻就得现取、副歌也得现取（ADR-0034 修的正是这个洞）。
@@ -892,6 +914,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     if (reportedLoadedFor.has(k)) return;
     reportedLoadedFor.add(k);
     if (reportedLoadedFor.size > 16) reportedLoadedFor.delete([...reportedLoadedFor][0]);
+    trace('room.reportLoaded', { song: songId, part: p });
     try { await h.api(`/api/room/${roomId}/loaded`, songId ? { song: songId, part: p } : {}); } catch { /* 报不上就算了，不能卡住流程 */ }
   }
 
@@ -1219,6 +1242,9 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       const base = audioBaseOf(s, s.songId);
       const pl = player();
       preloadPendingId = s.songId;
+      // 装歌这一趟的起点：后面每一处 await 都记一笔 ⇒ 能看出「卡在哪一步」。
+      const loadT0 = Date.now();
+      trace('room.load 开始', { song: s.songId, startAt: s.startAt, dur: s.dur });
       try {
         if (!pl) { console.warn('[room] player 未就绪，跳过装这一首（出声不了）'); return; }
         // 问 ?info=1 挪到**后台**（ADR-0009）：它要等一个网络往返（弱网 1~3 秒），
@@ -1262,9 +1288,11 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
             // 自己取字节才能按大小认出它（`looksLikeSegment`）⇒ 认出是整首就走降级一（整首放）。
             if (pl.hasClipBytes && pl.hasClipBytes(url)) {
               // 字节已经在手边（ADR-0003 的预取）：取过一次、也认过了 ⇒ 直接装
+              trace('room.load 命中预取字节', { song: s.songId, t: win.t, d: win.d, ms: Date.now() - loadT0 });
               await pl.setExternalSong({ ...song, total: knownTotal, src: url }, { clip: win });
             } else {
               const got = await takeSegment(url, win.d, null, s.songId, s.songDuration);
+              trace('room.load 自己取这一段', { song: s.songId, t: win.t, d: win.d, ms: Date.now() - loadT0, whole: !!got.whole });
               if (got.whole) {
                 // 服务端把整首代理过来了 ⇒ 它切不了 ⇒ 改放整首（降级一）。
                 // 整首的字节已经在手边 ⇒ 交给播放器（`rememberWholeBytes` 进 wholeCache），
@@ -1292,7 +1320,10 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
             await pl.setExternalSong(song, { whole: true });
           }
         }
-      } finally { if (preloadPendingId === s.songId) preloadPendingId = ''; }
+      } finally {
+        if (preloadPendingId === s.songId) preloadPendingId = '';
+        trace('room.load 结束', { song: s.songId, ms: Date.now() - loadT0 });
+      }
     },
     // 这一首有多长（0 = 不知道）：
     // 片段模式：整首长度服务端已经知道（?info=1 的 total）——**立刻返回，不等网络**
@@ -1336,6 +1367,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     onDuration: (known, s) => { els.durBadge.textContent = fmtTime(known); reportDur(known, s); },
     onReady: async (s) => {
       audioReadyFor = s.songId;
+      trace('room.onReady 可以出声了', { song: s.songId });
       reportLoaded(s.songId, 'seg1');
       const pl = player();
       const c = chorus();
