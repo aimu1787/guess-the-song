@@ -58,7 +58,8 @@
  * @property {Map<string, Room>} rooms          所有房间
  * @property {Object|null} store                落盘用的 store（null = 不落盘）
  * @property {Map<string, number>} durationCache 曲库文件时长缓存
- * @property {Object} dav                       WebDAV 客户端
+ * @property {Map<string, number>} badFiles     最近读不出来的文件（rel → 首次读失败的毫秒时刻；过期见 js/room/songs.mjs 的 BAD_FILE_TTL_MS）
+ * @property {Object} dav                       WebDAV 客户端（含 displayRel：把非 UTF-8 的 rel 解成能看的名字）
  */
 /** @typedef {Ctx} ctx */
 

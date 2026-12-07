@@ -118,6 +118,12 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 服务端**不认**的歌号（404）：那个号被退回曲库了、或房间已经不在。
   // 整首也是同一个号 ⇒ 回落整首必然也 404 ⇒ 认出来就别再追它（ADR-0041）。
   const clipGone = new Set();
+  // 服务端**切不出来**的歌号（502，`server/clip.mjs` 的 cutClip）：那个文件自己没音频帧 /
+  // DAV 上读不到 ⇒ 同一首的每一段都会是 502（ADR-0048）。
+  // 认出来之后：其余的段一律不发请求（预取照样记 failed，流水线照样往下走）——
+  // 不然 3 块 × 3 次重试 = 白等 20 秒网络，还把换歌门拖到 8 秒超时。
+  // 注意和 clipGone 分开：502 不意味着「歌号不认了」（那个号还是有效的，整首回落那条路留着）。
+  const clipDead = new Set();
   // 服务端**能不能切片**：这是**服务端进程级**的能力，不是某一首歌的事
   // （`server/clip.mjs` 的 `usable()` 只探一次 ffmpeg；探不到就一直探不到）。
   // 问任何一首的 ?info=1 都能学到 ⇒ 学到一次就一直用（换歌不用再问）。
@@ -1174,6 +1180,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         if (serverCanClip === false) { mark('failed'); return 'failed'; }
         // 服务端不认这个歌号了 ⇒ 追它没有意义（必然 404），别再发请求（ADR-0041）。
         if (songId && clipGone.has(songId)) { mark('failed'); return 'failed'; }
+        // 这一首已经证实切不出来（502）：别再发请求（ADR-0048）
+        if (songId && clipDead.has(songId)) { mark('failed'); return 'failed'; }
         const url = pl.clipSrcFor(audioBaseOf(s, songId), win.t, win.d);
         // 「这一首有多长」：认整首时要用它算上限（`looksLikeSegment`）。
         // 取**别的**歌（下一首）时传它自己的长度（`opts.totalSec`）—— 用这一首的长度会把上限算错。
@@ -1193,6 +1201,12 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       } catch (e) {
         // 404 = 服务端不认这个歌号了 ⇒ 记下来，后面别再追（ADR-0041）。
         if (e && e.status === 404 && songId) clipGone.add(songId);
+        // 502 = 这一段**切不出来**（"文件读不到，或者不是音频"，`server/clip.mjs` 的 cutClip）：
+        // 这是那个文件自己的性质（DAV 上读不到 / 压根没音频帧），多半不是一时的抖动 ——
+        // 同一首的每一段再问一次还是 502（ADR-0048）⇒ 记下来，后面的段不再发请求。
+        // 别再按 PIPE_MAX_TRIES 把每一块都等 2 秒重试：那要白占 20 秒网络和服务端的 ffmpeg 名额，
+        // 还会把换歌门拖到 AWAIT_LOAD_MS（8 秒）超时 —— 大家干等，等到还是静音。
+        if (e && e.status === 502 && songId) clipDead.add(songId);
         /* 取不到：下面统一记 failed */
       }
       mark('failed');
@@ -1278,8 +1292,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
           console.info('[clip] 服务端不认这个歌号了，这一首没法放：', s.songId);
           return;
         }
-        if (!s.songId || (plan && plan.clip === false) || serverCanClip === false || clipFallback.has(s.songId)) {
-          // 降级一：这一首明确切不了（没歌号 / 服务端没 ffmpeg）→ 整首放
+        if (!s.songId || (plan && plan.clip === false) || serverCanClip === false || clipFallback.has(s.songId) || clipDead.has(s.songId)) {
+          // 降级一：这一首明确切不了（没歌号 / 服务端没 ffmpeg / 已经证实切不出来）→ 整首放
           // 为什么退回整首，写在同一行里（grep '[clip] 退回整首' 就能分清是哪一种）
           console.info('[clip] 退回整首：', s.songId, wholeFallbackWhy(plan, s.songId));
           await pl.setExternalSong(song, { whole: true });
@@ -1321,6 +1335,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
               return;
             }
             // 降级二：这一段切不出来（400 / 502）→ 回落整首，**只回落这一次**
+            // 502 还多一层意思：那个文件自己就切不出来（ADR-0048）⇒ 记下来，同一首的其他段不用再试。
+            if (e && e.status === 502 && s.songId) clipDead.add(s.songId);
             console.info('[clip] 这一段切不出来，改放整首：', s.songId, String((e && e.message) || e));
             clipFallback.add(s.songId);
             await pl.setExternalSong(song, { whole: true });

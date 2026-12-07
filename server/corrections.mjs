@@ -11,7 +11,7 @@
 //   · 报告（谁说哪一项不对、说明是什么）→ SQLite 这张表；
 //   · 「这歌手动纠过，别再刮了」→ 同一张表的 applied_at（>0 就是纠过）；
 //   · 纠完之后的最终值 → 曲库的 <文件名>.json。
-import { encodeRel, basicAuth, fetchRetry } from './dav-proxy.mjs';
+import { davPathOf, basicAuth, fetchRetry } from './dav-proxy.mjs';
 import { seatOfSecret } from '../js/room/state.mjs';
 
 // 报告能指哪几项错（跟客户端弹窗里的三个复选框一一对应）
@@ -76,7 +76,7 @@ function normalizeValues(body) {
 // 读曲库里那份 <文件名>.json（读不到就当没有：处理时按空的那份写）
 async function readSidecarJson(sess, rel) {
   try {
-    const res = await fetchRetry(sess.base + encodeRel(sidecarRel(rel)), {
+    const res = await fetchRetry(sess.base + davPathOf(sidecarRel(rel)), {
       headers: { authorization: basicAuth(sess.user, sess.pass) }
     });
     if (!res.ok) return null;
@@ -101,7 +101,7 @@ async function writeSidecarJson(sess, rel, values) {
     at: Date.now(),
     by: 'manual'          // 手动纠过的：比内嵌标签和线上刮削都准（ADR-0022）
   };
-  const res = await fetchRetry(sess.base + encodeRel(sidecarRel(rel)), {
+  const res = await fetchRetry(sess.base + davPathOf(sidecarRel(rel)), {
     method: 'PUT',
     headers: { authorization: basicAuth(sess.user, sess.pass), 'content-type': 'application/json' },
     body: JSON.stringify(next, null, 2)

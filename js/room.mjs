@@ -70,7 +70,7 @@ export function createRoomStore(dav, store = null) {
   //   · chorusCache / durationCache 是**状态** → 在这里建（房间活多久它活多久），
   //     经 ctx.caches 注入给 js/room/songs.mjs；副歌那个 action 也要写它 → 只能走 ctx，不许各造一份。
   //   · knownShort 是读 durationCache 的谓词（**不是状态**）→ 跟着选歌族住在 js/room/songs.mjs。
-  const caches = { chorusCache: new Map(), durationCache: new Map() };
+  const caches = { chorusCache: new Map(), durationCache: new Map(), badFiles: new Map() };
   // 副歌起点缓存：曲库相对路径 → 副歌起点（秒）。
   // 同一首歌第二次出现（甚至换一局再遇到）时直接复用，不用重算、也不会从 0000 开始播。
   // 上次跑的时候算出来的副歌起点：从库里读回来（读失败就当空表）

@@ -113,3 +113,51 @@ describe('ADR-0041 · 404 = 服务端不认这个歌号', () => {
     assert.equal(log.songs[0].whole, true, '装的是整首');
   });
 });
+
+// ADR-0048：502 = 这首文件自己切不出来（DAV 上读不到 / 没有音频帧）⇒ 同一首的其余段别再问。
+// 现象：曲库里一个死文件被抽进房间时，流水线要按 PIPE_MAX_TRIES（3 次 × 2 秒）把每一段都重试一遍，
+// 白白占掉 20 秒网络与服务端的 ffmpeg 名额，还把换歌门拖到 AWAIT_LOAD_MS（8 秒）超时 —— 干等，等到还是静音。
+describe('ADR-0048 · 502 = 这一首切不出来 ⇒ 别的段不再发请求', () => {
+  test('502 之后，同一首的第 2、3 段与副歌片段不再请求', async () => {
+    const log = { fetches: [], songs: [] };
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      log.fetches.push(u);
+      if (u.includes('&info=1')) return { ok: true, json: async () => ({ clip: true, total: 200, chorusAt: 100 }) };
+      return { ok: false, status: 502, arrayBuffer: async () => new ArrayBuffer(0) };
+    };
+    const player = {
+      clip: { t: 0, d: 3 }, song: { total: 200 },
+      clipSrcFor: (base, t, d) => `${base}${base.includes('?') ? '&' : '?'}t=${t}&d=${d}`,
+      setExternalSong: async () => {},
+      playSegmentAt: () => {}, stopPlayback() {},
+      rememberClipBytes: () => true, hasClipBytes: () => false, rememberWholeBytes: () => true,
+    };
+    const rt = createSongRuntime({
+      mode: 'solo', els: mkEls(),
+      hooks: {
+        getPlayer: () => player, getRoomId: () => 'r1', getState: () => ({}),
+        api: async () => {}, setStatus: () => {}, waitCanPlay: async () => true,
+        getChorus: () => null, toast: { showToast: () => {} },
+        playbackKey: (s) => `${s.songId}|${s.segmentIndex}|${s.segmentAt}`,
+        isSameSong: (key, s) => !!key && key.split('|')[0] === s.songId,
+        guessPhases: ['starting', 'guessing'], preloadPhases: ['starting'], clearPhases: [],
+        serverSkew: () => 0, startAtMs: () => 0, segmentAtMs: () => 0,
+      },
+    });
+    const now = Date.now();
+    const s1 = {
+      phase: 'starting', songId: 's1', id: 'r1', dur: 3, songDuration: 200, serverNow: now,
+      segmentIndex: 0, segmentAt: now, nextSegmentAt: now, nextStartAt: 155, startAt: 44,
+    };
+    rt.syncPlayback(s1, null);
+    await settle();
+    // 换到猜歌相位 ⇒ 流水线继续跑第 2、3 段与副歌片段
+    const s2 = { ...s1, phase: 'guessing' };
+    rt.syncPlayback(s2, s1);
+    await settle();
+    await settle();
+    rt.roomAudio.reset();
+    assert.equal(clipReqs(log).length, 1, `同一首只该发一次片段请求，实际：${JSON.stringify(clipReqs(log))}`);
+  });
+});
