@@ -90,6 +90,7 @@ export function snapshot(room, pid = '') {
     parts: partsView(room, 'cur'),
     nextParts: partsView(room, 'next'),
     awaitingLoad: !!room.awaitingLoad,   // 换下一首的倒计时数完了，正等着大家把音频取完
+    startingUp: !!room.startingUp,   // 正在开局（曲库在验、歌在抽，ADR-0045）⇒ 这窗口里不许取消准备
     settleAt: room.settleAt || 0,        // 单排最后一首：几秒后弹结算
     settled: !!room.settled,             // 结算已经弹出来（页面留在副歌）
     lastRound: isLastSong(room),      // 这是最后一首（没有下一首了）—— 练习模式永远不是

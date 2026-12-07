@@ -130,11 +130,13 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     //   （不另起一套「你选了再来一局…」的说法 —— 那种话像还有别的步骤，其实没有，ADR-0035）
     els.btnReady.textContent = waitingVotes && !inNext
       ? '等其他人表态'
-      : (iAmReady ? '已准备 ✓' : '准备');
-    els.btnReady.disabled = waitingVotes && !inNext;
+      : (s.startingUp ? '马上开始…' : (iAmReady ? '已准备 ✓' : '准备'));
+    // 正在开局（ADR-0045）：曲库在验、歌在抽 ⇒ 这不到一秒里取消准备会被服务端拒
+    // ⇒ 按钮先按下去，别让人点了挨一句「正在开局」。
+    els.btnReady.disabled = (waitingVotes && !inNext) || !!s.startingUp;
     setTip(els.btnReady, waitingVotes && !inNext
       ? '房间还在结算页，等本局的人都表态完'
-      : (view.lobbyReadyTitle ? view.lobbyReadyTitle(s, { iAmReady }) : ''));
+      : (s.startingUp ? '正在开局，等一下就好' : (view.lobbyReadyTitle ? view.lobbyReadyTitle(s, { iAmReady }) : '')));
     // 人不够（一个人 / 一队没人）：点了准备也只是等
     const blocker = view.lobbyBlocker ? view.lobbyBlocker(s, { allNum, readyNum }) : null;
     els.readyLine.textContent = blocker || `已准备 ${readyNum}/${allNum} 人${readyNum >= allNum ? ' —— 马上开始' : '，大家都点「准备」就开始'}`;

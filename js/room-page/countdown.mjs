@@ -54,6 +54,14 @@ export function createCountdown() {
     // 数字最多 3：网络慢的时候服务端那条「3 秒后开始」会晚一点才到，
     // 直接用 ceil 会先闪一个 4 出来
     const digit = (ms) => String(Math.min(COUNT_SEC, Math.max(1, Math.ceil(ms / 1000))));
+    // 正在开局（ADR-0045）：大家都准备好了 ⇒ 服务端在后台开局（曲库在验、歌在抽），
+    // 这不到一秒里给一层遮罩，别让人以为页面卡了。
+    // 这**不是** ADR-0038 说的「正在加载中…」：那一层是等**音频**、可能等很久、还会挡猜歌条；
+    // 这一层是自己点的「准备」引起的短暂过渡（开局那 3 秒倒计时紧接着就来）。
+    if (s && s.startingUp) {
+      showCountVeil('', '正在开局…', { els, sfx, cancel: false });
+      return;
+    }
     if (left > 0) {
       showCountVeil(digit(left), '大家都准备好了，比赛开始', { els, sfx, cancel: true });
       return;
