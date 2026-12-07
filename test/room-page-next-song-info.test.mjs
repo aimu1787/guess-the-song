@@ -2,7 +2,7 @@
 //（歌长 /duration + 副歌起点 /chorus，都带歌号）⇒ 服务端定下下一首的段起点
 // ⇒ 客户端才有窗口去取下一首的第一段 ⇒ 换歌那一刻直接出声（不必现取）。
 //
-// ADR-0044 之后**客户端不再报排期**：歌长由服务端自己等精确值（js/room/songs.mjs 的
+// ADR-0046 之后**客户端不再报排期**：歌长由服务端自己等精确值（js/room/songs.mjs 的
 // planNextSongSegments / planCurrentSongLength），副歌起点由服务端自己算（?info=1）。
 // 客户端这条线上只剩两件事：问一次 ?info=1（拿副歌起点）、按流水线取四块并报「加载好」。
 //
@@ -147,10 +147,10 @@ async function runRevealThenCountdown({
   return { log, rt };
 }
 
-// ADR-0044：客户端**不再报排期**（既不报歌长，也不报副歌起点）——
+// ADR-0046：客户端**不再报排期**（既不报歌长，也不报副歌起点）——
 // 下一首的段起点由服务端自己等精确值定下来，副歌起点由服务端自己算（?info=1）。
-describe('ADR-0036 + ADR-0040 + ADR-0044 · 下一首的排期：客户端不报，服务端自己来', () => {
-  test('客户端不再报歌长（ADR-0044）：服务端自己等精确值', async () => {
+describe('ADR-0036 + ADR-0040 + ADR-0046 · 下一首的排期：客户端不报，服务端自己来', () => {
+  test('客户端不再报歌长（ADR-0046）：服务端自己等精确值', async () => {
     const { log } = await runChorus();
 
     assert.deepEqual(
@@ -256,7 +256,7 @@ describe('ADR-0036 + ADR-0040 + ADR-0044 · 下一首的排期：客户端不报
       !log.fetches.some((u) => u.includes('song=s2') && u.includes('d=3')),
       `段起点还没定就不该取段字节，实际取过：${JSON.stringify(log.fetches)}`,
     );
-    // 但客户端也不报歌长（ADR-0044）：服务端自己等精确值，起点由它定
+    // 但客户端也不报歌长（ADR-0046）：服务端自己等精确值，起点由它定
     assert.deepEqual(
       log.api.filter((c) => c.path.endsWith('/duration')),
       [],
@@ -313,7 +313,7 @@ describe('ADR-0036 · 下一首的请求顺序（用户要的那条线）', () =
   });
 
   // 揭底之后：① 问下一首的信息 → ② 取第一段 → ③ 报「加载好」→ ④ 取第二段
-  //（ADR-0044：没有「报歌长」这一步了 —— 服务端自己等精确值）
+  //（ADR-0046：没有「报歌长」这一步了 —— 服务端自己等精确值）
   test('揭底之后：信息 → 第一段 → 「加载好」→ 第二段', async () => {
     const { log } = await runRevealThenCountdown();
 
@@ -327,7 +327,7 @@ describe('ADR-0036 · 下一首的请求顺序（用户要的那条线）', () =
     const tl = JSON.stringify(log.timeline);
     assert.ok(at.info >= 0 && at.seg1 >= 0 && at.loaded >= 0 && at.seg2 >= 0,
       `这几个请求都该有，实际：${tl}`);
-    assert.equal(at.duration, -1, `客户端不该报歌长（ADR-0044），实际：${tl}`);
+    assert.equal(at.duration, -1, `客户端不该报歌长（ADR-0046），实际：${tl}`);
     assert.ok(at.info < at.seg1, `先问信息再取第一段，实际：${tl}`);
     assert.ok(at.seg1 < at.loaded, `第一段字节到手才报「加载好」，实际：${tl}`);
     assert.ok(at.loaded < at.seg2, `第二段排在「加载好」之后（它 20 秒后才用得上），实际：${tl}`);
@@ -406,7 +406,7 @@ describe('ADR-0036 · 下一首的请求顺序（用户要的那条线）', () =
       !log.api.some((c) => c.path.endsWith('/loaded')),
       `字节还没到手就不该说「准备好了」，实际：${JSON.stringify(log.api)}`,
     );
-    // 客户端也不报歌长（ADR-0044）
+    // 客户端也不报歌长（ADR-0046）
     assert.deepEqual(
       log.api.filter((c) => c.path.endsWith('/duration')),
       [],

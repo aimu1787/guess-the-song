@@ -11,7 +11,7 @@
 //   ⇒ 控制台里多一条整首请求，房间页那条「正在加载」也永远等不到东西。
 //   正确的口径：404 = 这一首没法放 ⇒ 不回落、也不重试（同一个号再问一次还是 404）。
 //
-// ADR-0044 之后**没有整首可退**了：服务端硬依赖 ffmpeg，房间页的音频一律是「歌里的某一段」。
+// ADR-0046 之后**没有整首可退**了：服务端硬依赖 ffmpeg，房间页的音频一律是「歌里的某一段」。
 // 所以 502（这一段切不出来）的口径也一起变了：不回落整首 ⇒ 这一轮不出声（重试三次都不成就不出声）。
 
 import { test, describe } from 'node:test';
@@ -109,7 +109,7 @@ describe('ADR-0041 · 404 = 服务端不认这个歌号', () => {
     assert.equal(clipReqs(log).length, 1, `片段请求只该发一次，实际：${JSON.stringify(clipReqs(log))}`);
   });
 
-  test('502（这一段切不出来）：没有整首可退 ⇒ 这一轮不出声（ADR-0044）', async () => {
+  test('502（这一段切不出来）：没有整首可退 ⇒ 这一轮不出声（ADR-0046）', async () => {
     const log = await run({ clipStatus: 502 });
     assert.deepEqual(wholeReqs(log), [], `不该有整首请求，实际：${JSON.stringify(log.fetches)}`);
     assert.deepEqual(log.songs, [], `切不出来就不给播放器装东西，实际：${JSON.stringify(log.songs)}`);

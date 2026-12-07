@@ -375,7 +375,7 @@ export function makeRoom(opts = {}) {
     songArtist: '',
     songDuration: 0,           // 这一首多长（秒）—— 服务端自己拿的（ADR-0010：标签 / 侧车 / info 缓存 / ffprobe 探测）
     songDurationEstimated: false,  // 上面那个长度是**估的**吗（探测出来的 ⇒ 差几秒是常事 ⇒ 纠正时不换段）
-    songMetaDirty: false,      // 后台等到了精确歌长 ⇒ 时钟 tick 认出它 ⇒ 落盘 + 推快照（ADR-0044）
+    songMetaDirty: false,      // 后台等到了精确歌长 ⇒ 时钟 tick 认出它 ⇒ 落盘 + 推快照（ADR-0046）
     usedSongs: new Set(),
     round: 1,                // 这首歌的第几轮
     bids: { red: null, blue: null },     // 每队目前最短的出价（秒）
