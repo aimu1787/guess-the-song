@@ -77,15 +77,19 @@ async function fetchRangeWithRetry(url, headers, start, end) {
 }
 
 // 取一段音频的字节。
-//   · `chunked` 为假：老路子，一次要完整段（3 秒的一段、整首兜底都走这条）。
+//   · `chunked` 为假：老路子，一次要完整段（3 秒的一段走这条）。
 //   · `chunked` 为真：分块顺序取（副歌片段走这条，ADR-0044）。
-//     `maxBytes` 是「这一段最多该有多大」的上限：服务端把**整首**代理过来时（降级服务器），
-//     整段长度会大于它 ⇒ 别分块下几 MB 的整首，改成整段取一次，交给调用方按字节数认出「整首」。
+//     `maxBytes` 是「这一段最多该有多大」的上限：服务端把**整首**代理过来时，
+//     整段长度会大于它 ⇒ 那不是一段。
+//       · `abortIfTooBig` 为真（ADR-0046：没有整首可退 ⇒ 没必要把整首下下来）：
+//         **当场放弃**（第一块 48KB 已经够看出它多大）⇒ 那一大块一个字节都不再下。
+//       · 为假（ADR-0044 的老做法）：整段取一次，交给调用方按字节数认出「整首」。
 // 返回 { bytes, type, chunked, chunks }。
 export async function fetchClipBytes(url, headers, opts = {}) {
   const chunked = !!opts.chunked;
   const chunkBytes = Math.max(1024, Math.round(Number(opts.chunkBytes) || CLIP_CHUNK_BYTES));
   const maxBytes = Number(opts.maxBytes) || 0;
+  const abortIfTooBig = !!opts.abortIfTooBig;
 
   if (!chunked) {
     const got = await fetchWhole(url, headers);
@@ -106,8 +110,14 @@ export async function fetchClipBytes(url, headers, opts = {}) {
   }
   const total = first.total;
   // 整段比「一段」该有的上限还大 ⇒ 这不是一段，是整首（服务端把整首代理过来了）。
-  // 那种情况下别分块下（整首好几 MB）⇒ 整段取一次，让调用方按字节数认出「整首」。
+  // 那种情况下别分块下（整首好几 MB）。
   if (maxBytes && total > maxBytes) {
+    // ADR-0046：没有整首可退 ⇒ 这一段就是取不到 ⇒ 当场放弃（那一大块一个字节都不再下）。
+    if (abortIfTooBig) {
+      const e = new Error(`clip 太大（不是一段）：${total} > ${maxBytes}`);
+      e.status = 0;
+      throw e;
+    }
     const whole = await fetchWhole(url, headers);
     return { bytes: whole.bytes, type: whole.type, chunked: false, chunks: 1 };
   }
