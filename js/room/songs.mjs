@@ -5,7 +5,7 @@
  *     经 ctx.caches 注入（必须走 ctx，不许直接 import 模块级 Map）；
  *   · knownShort 是**读 durationCache 的谓词**（不是状态）→ 就在本模块里，读 ctx.caches.durationCache。
  *
- * 副歌起点不再由客户端上报（ADR-0044）：服务端自己分析整首就得出起点（?info=1 的 chorusAt），
+ * 副歌起点不再由客户端上报（ADR-0046）：服务端自己分析整首就得出起点（?info=1 的 chorusAt），
  * 客户端报一遍只是把同一个数在房间里传一趟 ⇒ chorusCache / room.chorusAt 那一族已删。
  *
  * 本模块顶层零副作用、零模块级可变状态：有状态的东西（缓存 / 落盘 / DAV / songKey）一律经 ctx 拿；
@@ -132,7 +132,7 @@ export function createSongs(ctx) {
     room.nextSongMetaDirty = true;   // 时钟 tick 认出它 ⇒ 落盘 + 推快照
   }
 
-  // 当前这一首的歌长：服务端自己等精确值（ADR-0044）。
+  // 当前这一首的歌长：服务端自己等精确值（ADR-0046）。
   //
   // 为什么不用客户端报：切片模式下客户端那份精确值来自 ?info=1 ⇒ 服务端读的是**同一个**
   // info 缓存（单飞）⇒ 客户端报上来只是多一个来回，还没有服务端自己等快。
@@ -249,7 +249,7 @@ export function createSongs(ctx) {
     room.songAlbum = '';
     room.songDuration = 0;
     room.songDurationEstimated = false;   // 这一首的歌长是「估的」还是精确的（ADR-0010）
-    // 副歌起点不再由客户端上报（ADR-0044）：服务端自己分析整首就得出起点（?info=1 的 chorusAt），
+    // 副歌起点不再由客户端上报（ADR-0046）：服务端自己分析整首就得出起点（?info=1 的 chorusAt），
     // 客户端报一遍只是把同一个数在房间里传一趟 ⇒ 这一族（chorusCache / chorusAt）已删。
     if (meta) {
       // 文件名拆一份备用：标签 / json 缺歌名或歌手时（比如老 json 把歌手写成了歌名）补上。
@@ -275,13 +275,13 @@ export function createSongs(ctx) {
     // 这一首多长：服务端读到多少算多少（标签 / 侧车 / info 缓存 / ffprobe 探测，ADR-0010）
     room.songDuration = sec;
     room.songDurationEstimated = estimated;
-    // 下一首的歌长（服务端自己等出来的**精确值**，ADR-0011 / ADR-0044）：
+    // 下一首的歌长（服务端自己等出来的**精确值**，ADR-0011 / ADR-0046）：
     // 只对「准备好的那一首」有效，换过歌就不能套用。
     if (preparedDuration && rel === preparedRel && (!room.songDuration || room.songDurationEstimated)) {
       room.songDuration = preparedDuration;
       room.songDurationEstimated = false;
     }
-    // 服务端还没拿到精确歌长（估的、或压根不知道）⇒ 后台等 info 缓存热起来（ADR-0044）：
+    // 服务端还没拿到精确歌长（估的、或压根不知道）⇒ 后台等 info 缓存热起来（ADR-0046）：
     // 客户端不再上报歌长了（那条链是冗余的）⇒ 精确值只能由服务端自己等。
     if (!room.songDuration || room.songDurationEstimated) void planCurrentSongLength(room, rel, sid);
     addLog(room, room.mode === 'solo'

@@ -31,7 +31,7 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 loadDotEnv(root);
 const { port, host, davEnv: DAV_ENV, davEnvOn: DAV_ENV_ON, dbPath: DB_PATH, ffprobePath: FFPROBE_PATH } = readConfig();
 
-// ffmpeg 是硬依赖（ADR-0044）：切片音频、info（歌长与副歌起点）都要它。
+// ffmpeg 是硬依赖（ADR-0046）：切片音频、info（歌长与副歌起点）都要它。
 // 没有它 ⇒ 服务**起不来**，而不是「起得来但放整首」那种半残状态（探一次就够；探不到就 exit 1）。
 try {
   assertFfmpeg();

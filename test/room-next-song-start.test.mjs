@@ -1,5 +1,5 @@
 // ADR-0036：服务端这一侧的两件事
-//   ① 副歌起点不再由客户端上报（ADR-0044）：`/chorus` 这个 action 已经没了（404）；
+//   ① 副歌起点不再由客户端上报（ADR-0046）：`/chorus` 这个 action 已经没了（404）；
 //   ② 下一首的**段起点**服务端自己能定下来：估的歌长不算数，但要**等**到精确值
 //      （info 缓存热起来以后再读一次就是精确值）—— 不等的话客户端在倒计时里取不到下一首的第一段。
 //
@@ -9,7 +9,7 @@
 // 假 DAV 的 readTitle：**按歌**计数（每一首的前两次读返回「估的」时长，durationEstimated = true，
 // 模拟服务端自己探的），第三次起返回精确值（模拟 info 缓存热了）。
 // 这个顺序对应实际：开局时抽歌读一次、接着给下一首读一次（还是估的）⇒ 再等一轮就热了。
-// （按歌计数是必须的：ADR-0044 之后服务端**当前这一首**也会自己去等精确值，
+// （按歌计数是必须的：ADR-0046 之后服务端**当前这一首**也会自己去等精确值，
 //   那几读只把它自己那一首读热，不该把下一首也读热了。）
 
 import { test, describe } from 'node:test';
@@ -87,7 +87,7 @@ async function soloRoom({ duration = 200, exactAfter = 2 } = {}) {
 }
 
 describe('ADR-0036 · 下一首的排期与服务端的段起点', () => {
-  test('副歌起点不再由客户端上报：/chorus 这个 action 没了（ADR-0044）', async () => {
+  test('副歌起点不再由客户端上报：/chorus 这个 action 没了（ADR-0046）', async () => {
     const { store, room, roomId, pidA } = await soloRoom();
 
     const res = await call(store, 'POST', `/api/room/${roomId}/chorus`, { at: 245, song: room.nextSongId }, pidA);

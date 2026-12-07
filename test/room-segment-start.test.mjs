@@ -24,7 +24,7 @@ function fakeDav({ duration = 200, estimated = false, exactAfter = 0, exactDurat
     // duration = 0 表示「这首歌有多长没人知道」（VBR mp3 没头、假曲库就是这种）
     // estimated = true 表示「这个长度是服务端探出来的估计值」（ADR-0010 的 ffprobe）
     // exactAfter = 0：每次都这个值；>0：前 exactAfter 次拿不到精确值
-    //   （服务端在等 info 缓存热起来 ⇒ ADR-0044：精确歌长改由服务端自己等，不靠客户端报）
+    //   （服务端在等 info 缓存热起来 ⇒ ADR-0046：精确歌长改由服务端自己等，不靠客户端报）
     //   ⇒ 第 exactAfter+1 次开始给精确值（exactDuration ?? duration）
     readTitle: async (_sid, rel) => {
       const n = (reads.get(rel) || 0) + 1;
@@ -195,7 +195,7 @@ describe('GTS-5 · 下一段的起点由服务端提前定好', () => {
     assert.equal(s.nextStartAt, 0, '不知道歌长 ⇒ 下一段的起点待定（0），不是 null');
   });
 
-  test('服务端自己等到精确歌长：当前段与下一段一起定好（ADR-0044：不用客户端报）', async () => {
+  test('服务端自己等到精确歌长：当前段与下一段一起定好（ADR-0046：不用客户端报）', async () => {
     // 服务端一开始啥都不知道（ffprobe 探不到、标签与侧车也没有）⇒ 起点待定
     const { snap } = await soloRoom({ duration: 0, exactAfter: 1, exactDuration: 200 });
     await new Promise((r) => setTimeout(r, 0));   // 等后台那一轮读回来
@@ -225,7 +225,7 @@ describe('ADR-0004 · 开播前就把第一段的起点定好', () => {
     assert.ok(s.nextStartAt > 0, '下一段的起点也应该在倒计时里就定好');
   });
 
-  test('歌长没人知道：起点待定（0）；服务端自己等到精确值 ⇒ 起点当场定好（ADR-0044）', async () => {
+  test('歌长没人知道：起点待定（0）；服务端自己等到精确值 ⇒ 起点当场定好（ADR-0046）', async () => {
     // 前两次读都拿不到精确值（服务端在等 info 缓存热起来）⇒ 刚开始那会儿确实啥也不知道
     const { store, roomId, pidA } = await soloRoomStarting({ duration: 0, exactAfter: 2, exactDuration: 200 });
     const room = store.rooms.get(roomId);
@@ -235,7 +235,7 @@ describe('ADR-0004 · 开播前就把第一段的起点定好', () => {
     assert.equal(before.startAt, 0, '歌长不知道 ⇒ 第一段的起点待定');
     assert.equal(before.nextStartAt, 0, '歌长不知道 ⇒ 下一段的起点待定（0，不是 null）');
 
-    // 服务端自己等到了精确歌长（客户端不再上报，ADR-0044）⇒ 起点当场定好（还在倒计时里）
+    // 服务端自己等到了精确歌长（客户端不再上报，ADR-0046）⇒ 起点当场定好（还在倒计时里）
     await new Promise((r) => setTimeout(r, 2200));
     const after = store.snapshot(room, pidA);
     assert.equal(after.phase, 'starting', '还在倒计时里（没开播）');
@@ -350,7 +350,7 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
     assert.ok(s.nextSongNextStartAt > 0, '下一首的第二段起点也该定好');
   });
 
-  test('客户端不再报下一首的歌长（ADR-0044）：下一首的段起点只有服务端自己读这一条路', async () => {
+  test('客户端不再报下一首的歌长（ADR-0046）：下一首的段起点只有服务端自己读这一条路', async () => {
     // 服务端自己读不到歌长（duration = 0）⇒ 只能等 info 缓存热起来
     const { room, snap } = await soloRoomInChorus({ duration: 0 });
     await new Promise((r) => setTimeout(r, 0));

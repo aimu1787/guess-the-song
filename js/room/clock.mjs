@@ -40,7 +40,7 @@ export function createClock(ctx) {
       room.nextSongMetaDirty = false;
       changed = true;
     }
-    // 后台等到了**这一首**的精确歌长（ADR-0044）：数字改对了、起点也定好了 ⇒ 认一下 ⇒ 落盘 + 推快照。
+    // 后台等到了**这一首**的精确歌长（ADR-0046）：数字改对了、起点也定好了 ⇒ 认一下 ⇒ 落盘 + 推快照。
     // （落盘点不许新增 ⇒ 同样借时钟这一拍。）
     if (room.songMetaDirty) {
       room.songMetaDirty = false;

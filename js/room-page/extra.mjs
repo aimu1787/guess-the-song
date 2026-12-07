@@ -162,7 +162,7 @@ export function createBidExtra({
 
   async function fetchRoomDuration(s) {
     // 量歌长只量一次「每首」。以前是「一个房间只量一次」，第二首起直接返回上一首的长度、
-    // 也就不再报给服务端了（ADR-0044）；而且那一次还是另开一个 <audio> 去下载整首歌，白跑一趟。
+    // 也就不再报给服务端了（ADR-0046）；而且那一次还是另开一个 <audio> 去下载整首歌，白跑一趟。
     if (!s || !s.songId) return 0;
     if (state.roomDuration && state.roomDurationFor === s.songId) return state.roomDuration;
     const player = getPlayer();

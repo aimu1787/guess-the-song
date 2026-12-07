@@ -26,7 +26,7 @@ const settle = () => new Promise((r) => setTimeout(r, 30));   // 让那一下预
 // 跑一局：一段 → 切到下一段，把发生的事都记下来。
 //   clipFails：预取那一段取不到（模拟弱网 / 这一段切不出来）
 //   nextStartAt：服务端发下来的「下一段起点」；null = 没有下一段（中途进房，没机会预取）
-//   wholeProxied：服务端把**整首**代理给片段地址（切了但没切出来）—— ADR-0044 之后没有整首可退
+//   wholeProxied：服务端把**整首**代理给片段地址（切了但没切出来）—— ADR-0046 之后没有整首可退
 async function run({ clipFails = false, nextStartAt = 155, wholeProxied = false } = {}) {
   const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], starts: [], ends: [] };
 
@@ -35,7 +35,7 @@ async function run({ clipFails = false, nextStartAt = 155, wholeProxied = false 
     log.fetches.push(u);
     log.starts.push({ url: u, at: Date.now() });
     if (u.includes('&info=1')) {
-      // 问切片信息：这一首有多长、副歌在哪儿（ADR-0044：服务端硬依赖 ffmpeg ⇒ 只有这两种数）
+      // 问切片信息：这一首有多长、副歌在哪儿（ADR-0046：服务端硬依赖 ffmpeg ⇒ 只有这两种数）
       return { ok: true, json: async () => ({ total: 200, chorusAt: 100 }) };
     }
     // 「预取失败」只让**预取**那一下失败（预取带 `x-gts-prefetch` 头）：装载那一段是另一条路
@@ -386,7 +386,7 @@ describe('GTS-5 · 客户端预取下一段 / 到点没取到就跳过', () => {
     );
   });
 
-  test('服务端把整首代理过来了：认出来不是一段 ⇒ 不装、不出声（ADR-0044：没有整首可退）', async () => {
+  test('服务端把整首代理过来了：认出来不是一段 ⇒ 不装、不出声（ADR-0046：没有整首可退）', async () => {
     const log = await run({ wholeProxied: true });
 
     // 认出整首 = 认出「这不是一段」⇒ 这一轮装不上（没有整首可退）
@@ -478,7 +478,7 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
     );
   });
 
-  test('副歌阶段：顺手把下一首的信息问出来（ADR-0044：客户端不再报歌长）', async () => {
+  test('副歌阶段：顺手把下一首的信息问出来（ADR-0046：客户端不再报歌长）', async () => {
     const { log } = await runChorus();
 
     assert.ok(
@@ -538,7 +538,7 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
       !log.fetches.some((u) => u.includes('song=s3') && u.includes('d=46')),
       `第 1 段还没定，链条不该往后走，实际取过：${JSON.stringify(log.fetches)}`,
     );
-    // 客户端不报歌长（ADR-0044）⇒ 服务端自己等精确值，起点由它定
+    // 客户端不报歌长（ADR-0046）⇒ 服务端自己等精确值，起点由它定
     assert.deepEqual(
       log.api.filter((c) => c.path.includes('/duration')),
       [],
@@ -775,7 +775,7 @@ describe('ADR-0006 · 迟到的旧快照 / 起点没定不取字节', () => {
       !log.fetches.some((u) => u.includes('t=0&d=1')),
       `也不该取 1 秒长的占位片段，实际取过：${JSON.stringify(log.fetches)}`,
     );
-    // 但要问一次切片信息（拿副歌起点）—— 歌长改由服务端自己等（ADR-0044）
+    // 但要问一次切片信息（拿副歌起点）—— 歌长改由服务端自己等（ADR-0046）
     assert.ok(
       log.fetches.some((u) => u.includes('info=1')),
       '该问一次切片信息（拿副歌起点）',
@@ -801,10 +801,10 @@ describe('ADR-0006 · 迟到的旧快照 / 起点没定不取字节', () => {
   });
 });
 
-// ADR-0036（下一首的段起点）+ ADR-0040（副歌起点不报）+ ADR-0044（歌长也不报）：
+// ADR-0036（下一首的段起点）+ ADR-0040（副歌起点不报）+ ADR-0046（歌长也不报）：
 // 下一首的「排期」客户端一件都不报 —— 服务端自己等歌长、自己算副歌起点。
-describe('ADR-0036 + ADR-0040 + ADR-0044 · 下一首的排期：客户端不报', () => {
-  test('下一首的歌长：客户端一次也不报（ADR-0044）', async () => {
+describe('ADR-0036 + ADR-0040 + ADR-0046 · 下一首的排期：客户端不报', () => {
+  test('下一首的歌长：客户端一次也不报（ADR-0046）', async () => {
     const { log } = await runChorus({ snapshots: 3 });
 
     const dur = log.api.filter((c) => c.path.endsWith('/duration'));

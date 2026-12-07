@@ -70,7 +70,7 @@ export function createRoomStore(dav, store = null) {
   //   · durationCache 是**状态** → 在这里建（房间活多久它活多久），
   //     经 ctx.caches 注入给 js/room/songs.mjs；只能走 ctx，不许各造一份。
   //   · knownShort 是读 durationCache 的谓词（**不是状态**）→ 跟着选歌族住在 js/room/songs.mjs。
-  // 副歌起点缓存（chorusCache）已删（ADR-0044）：副歌起点只由服务端分析整首得出
+  // 副歌起点缓存（chorusCache）已删（ADR-0046）：副歌起点只由服务端分析整首得出
   // （?info=1 的 chorusAt），客户端不再上报 ⇒ 没有「谁先算出来共享给全房间」这回事。
   const caches = { durationCache: new Map() };
   // 曲库相对路径 → 歌长（秒）。抽歌时读出来了就记住：
