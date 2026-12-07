@@ -40,10 +40,13 @@ decodeURIComponent 抛错 → URIError
 
 这类文件在 NAS 与任何播放器里都是好的 —— **只有我们读不到**。
 
+**一之半、名字里的 `&` 是 XML 实体（同一个 bug 的第二张脸）。** 曲库里还有一首 `梦醒时分 - 伍佰 & China Blue.mp3` —— PROPFIND 的 href 里 `&` 写作 `&amp;`，我们把 href 当普通字符串取出来，`rel` 于是成了 `伍佰 &amp; China Blue`，请求时 `&` 编成 `%26`、后面还跟着字面 `amp;` ⇒ 同样永远 404。所以 href 要**先解 XML 实体、再做百分号解码**（顺序反了就是双重编码）；`&#38;` / `&#x26;` 这类数字实体一样要解，且**只解一层**（名字里本来就写着 `&amp;` 的文件不能被吃掉）。
+
 **二、「读不出来」与「没有标签」长得一模一样。** `davReadTitle` 内部 `try { … } catch {}` 全吞，永远返回 `{title:'',artist:'',album:'',year:0,duration:0,order:''}`；`js/room/songs.mjs` 的 `readSongMeta` 也把失败当 `null`（注释：「宁可偶尔抽到短歌，也不能因为一次 DAV 抖动把房间卡在抽歌上」）。⇒ 抽歌那一步**分辨不出死文件**，于是照抽不误。
 
 ## 定了什么
 
+0. **href 先解 XML 实体。** `unescapeXml()`（命名实体 + 两种数字实体，一层），解完再百分号解码。
 1. **请求路径用「它自己的那一段」。** `davListFiles` 遇到解不成 UTF-8 的 href 时，把 `rel → 原始 href 路径` 记进 `RAW_PATH` 表（上限 5000 条，含派生出来的 `.json` 侧车与 `.jpg` 封面），此后所有请求路径都走 `davPathOf(rel)`：表里有就原样用，否则 `encodeRel(rel)`。**不是**靠「认出 %XX」——文件名里可能真有字面 `%41`。
 2. **歌名单独解一次，只影响显示。** `displayRel(rel)` 对解不成 UTF-8 的名字按百分号字节用 `TextDecoder('gbk', {fatal:false})` 试一次；`davReadTitle` 的文件名 stem 与各处日志都用它。
 3. **`davReadTitle` 多报一个 `readable`。** `davRead` 成功 ⇒ `readable: true`；一个字节都读不到 ⇒ `readable: false`。区分开了，上层才有得选。

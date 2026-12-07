@@ -28,6 +28,29 @@ const RAW_PATH_MAX = 5000;   // 进程级的一张表，别让它无限长（一
 
 // rel（曲库里的相对路径，我们的身份标识）→ 真正该请求的路径。
 // 绝大多数条目就是 encodeRel(rel)；解码失败的那些是 href 里的原始那一段。
+//
+// PROPFIND 的 href 是 XML 文本 ⇒ 名字里的 `&` `<` `>` `'` `"` 都以实体出现（`&amp;` / `&#38;`）。
+// 先把实体解回字符，再谈百分号编码 —— 顺序反了就是双重编码：线上 `梦醒时分 - 伍佰 & China Blue.mp3`
+// 被读成 `伍佰 &amp; China Blue`，请求时成了 `%26amp%3B` ⇒ 永远 404（那一轮静音）。
+export function unescapeXml(text) {
+  let v = String(text == null ? '' : text);
+  if (v.indexOf('&') < 0) return v;
+  // 数字实体先做（&#38; / &#x26; 两种写法），再做命名实体 —— 否则 `&amp;#38;` 会被解两次。
+  v = v.replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => codePoint(parseInt(hex, 16), m));
+  v = v.replace(/&#(\d+);/g, (m, dec) => codePoint(parseInt(dec, 10), m));
+  return v.replace(/&(amp|lt|gt|quot|apos);/g, (m, name) => ({
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+  })[name] || m);
+}
+
+// 码点 → 字符；越界就把原文还回去（不拿一个坏实体毁掉整个列库）。
+function codePoint(n, fallback) {
+  try {
+    if (!isFinite(n) || n < 0 || n > 0x10ffff) return fallback;
+    return String.fromCodePoint(n);
+  } catch { return fallback; }
+}
+
 export function davPathOf(rel) {
   const key = String(rel == null ? '' : rel);
   const raw = RAW_PATH.get(key);
@@ -250,7 +273,10 @@ export async function davListFiles(sess) {
     const xml = (await readBodySafely(res)).toString('utf-8');
     const blocks = xml.split(/<[^>]*response[^>]*>/i).slice(1);
     for (const b of blocks) {
-      const href = (b.match(/<[^>]*href[^>]*>([^<]*)<\/[^>]*href>/i) || [])[1];
+      // href 是 XML 文本里的值：文件名里的 `&` 在响应里写成 `&amp;`（还有 `<` `>` `'` 与 `&#38;` 这类）。
+      // 不先把实体解回字符，文件名就成了「伍佰 &amp; China Blue」⇒ 请求时 `&` 被编成 `%26` 再拼上
+      // 字面 `amp;` ⇒ 必然 404（线上：`梦醒时分 - 伍佰 & China Blue.mp3` 一直是 502 / 404）。
+      const href = unescapeXml((b.match(/<[^>]*href[^>]*>([^<]*)<\/[^>]*href>/i) || [])[1]);
       if (!href) continue;
       const hrefPath = href.split('?')[0];
       // 解不开 = 文件名不是 UTF-8（GBK 等老编码）⇒ 保留百分号形式，并记住它就是**请求路径本身**

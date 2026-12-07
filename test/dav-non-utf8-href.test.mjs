@@ -11,7 +11,7 @@
 
 import { test, describe, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { davListFiles, davRead, davPathOf, displayRel, isRawRel } from '../server/dav-proxy.mjs';
+import { davListFiles, davRead, davPathOf, displayRel, isRawRel, unescapeXml } from '../server/dav-proxy.mjs';
 
 // 「你好」的 GBK 字节 —— 一个不是 UTF-8 的文件名
 const GBK_HREF = '/music/%C4%E3%BA%C3.mp3';
@@ -65,5 +65,44 @@ describe('ADR-0048 · 非 UTF-8 文件名', () => {
   test('歌名用 GBK 解出来（只影响显示，不影响请求）', () => {
     assert.equal(displayRel('%C4%E3%BA%C3.mp3'), '你好.mp3');
     assert.equal(displayRel('一首歌.mp3'), '一首歌.mp3', '正常文件名原样返回');
+  });
+});
+
+// 线上第二例：`梦醒时分 - 伍佰 & China Blue.mp3` —— 名字里的 `&` 在 PROPFIND 的 XML 里是 `&amp;`。
+// 不把实体解回字符，rel 就成了 `伍佰 &amp; China Blue` ⇒ 请求路径 `%26amp%3B` ⇒ 永远 404。
+const AMP_REAL = '/music/梦醒时分 - 伍佰 & China Blue.mp3';
+const AMP_XML = '/music/梦醒时分 - 伍佰 &amp; China Blue.mp3';
+
+describe('ADR-0048 · 名字里的 & 是 XML 实体', () => {
+  test('列出来的 rel 是字符本身，请求路径也只编码一次', async () => {
+    const xml = `<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response><D:href>${AMP_XML}</D:href><D:propstat><D:prop><D:getcontentlength>3</D:getcontentlength></D:prop></D:propstat></D:response>
+  <D:response><D:href>/music/a&#38;b.mp3</D:href><D:propstat><D:prop><D:getcontentlength>3</D:getcontentlength></D:prop></D:propstat></D:response>
+</D:multistatus>`;
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const method = init.method || 'GET';
+      calls.push({ url: String(url), method });
+      if (method === 'PROPFIND') return new Response(xml, { status: 207 });
+      // 真 NAS：路径解码之后是那个文件才认得出来（解码后还带着字面 `amp;` 就 404，正是线上那样）
+      const ok = decodeURIComponent(new URL(String(url)).pathname) === AMP_REAL;
+      return ok ? new Response(Buffer.from([0x49, 0x44, 0x33]), { status: 200 }) : new Response('Not Found', { status: 404 });
+    };
+
+    const files = await davListFiles(SESS);
+    assert.deepEqual(files, [
+      '梦醒时分 - 伍佰 & China Blue.mp3',
+      'a&b.mp3',
+    ], `rel 里该是字符本身（不是 &amp; / &#38;），实际：${JSON.stringify(files)}`);
+    assert.equal(davPathOf(files[0]), '%E6%A2%A6%E9%86%92%E6%97%B6%E5%88%86%20-%20%E4%BC%8D%E4%BD%B0%20%26%20China%20Blue.mp3');
+
+    const buf = await davRead(SESS, files[0], 'bytes=0-262143');
+    assert.equal(buf.length, 3, '这一首该读得出来（线上事故里它永远 404）');
+    assert.ok(!calls.some((c) => c.url.includes('amp%3B') || c.url.includes('amp;')), `路径里不许留字面 amp;：${JSON.stringify(calls.map((c) => c.url))}`);
+  });
+
+  test('实体只解一层：文件名里本来就写着 &amp; 的不被吃掉', () => {
+    assert.equal(unescapeXml('a&amp;amp;b.mp3'), 'a&amp;b.mp3');
   });
 });
