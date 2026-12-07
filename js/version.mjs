@@ -10,4 +10,4 @@
  * package.json 里的 version 不由这里生成（发版时不想跑脚本），而是有一条测试断言两边相等，
  * 见 test/gts45-release.test.mjs。
  */
-export const APP_VERSION = '0.1.0';
+export const APP_VERSION = '0.2.0';

@@ -35,6 +35,10 @@ import { clockSkewOf } from './clock.mjs';
 import { chorusWindow, CLIP_BYTES_PER_SEC, CLIP_MAX_BYTES } from '../chorus-core.js';
 // 封面地址：揭底那一刻与副歌装歌那一刻都要写，两处地址必须逐字相同（见 cover-url.mjs）
 import { coverUrl } from './cover-url.mjs';
+// 片段字节怎么取：一次取完整段，还是分块顺序取（ADR-0044 —— 副歌片段那 750KB
+// 一次下手会把同一拍里的小请求压在它后面；分块取之后就没这个问题了）。
+// 理由与实测见 js/room-page/clip-fetch.mjs 的文件头。
+import { fetchClipBytes } from './clip-fetch.mjs';
 
 // 问服务端「这一首能不能切片」（?info=1）的上界，毫秒。**唯一权威处是
 // `js/room-page/SPEC.md` 的 `CLIP_INFO_TIMEOUT_MS` 声明**（那里写清了取这个值的理由与代价）；
@@ -108,6 +112,12 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 服务端**不认**的歌号（404）：那个号被退回曲库了、或房间已经不在。
   // 服务端不切片的降级路已删（ADR-0046）⇒ 404 没有任何可退的地方 ⇒ 认出来就别再追它（ADR-0041）。
   const clipGone = new Set();
+  // 服务端**切不出来**的歌号（502，`server/clip.mjs` 的 cutClip）：那个文件自己没音频帧 /
+  // DAV 上读不到 ⇒ 同一首的每一段都会是 502（ADR-0048）。
+  // 认出来之后：其余的段一律不发请求（预取照样记 failed，流水线照样往下走）——
+  // 不然 3 块 × 3 次重试 = 白等 20 秒网络，还把换歌门拖到 8 秒超时。
+  // 注意和 clipGone 分开：502 不意味着「歌号不认了」（那个号还是有效的，只是这一首的音频读不出来）。
+  const clipDead = new Set();
   // 这一首的「当前片段」正在取/装（取字节 + 装进播放器）：下一段的预取等它**落定**再开始。
   // 一个理由：下载顺序（ADR-0005）：当前片段 → 预取片段 → 副歌片段
   //（两条路同时打过去就不是这个顺序了）。
@@ -873,14 +883,17 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     const url = pl.clipSrcFor(audioBaseOf(s, songId), win.t, win.d);
     if (pl.hasClipBytes && pl.hasClipBytes(url)) return 'ok';   // 已经在手边了
     if (chorusFetches.has(url)) return chorusFetches.get(url);   // 已经在取：等同一趟，不并起来取两遍
-    // 取下来（fetch 一次）：浏览器把它留在缓存里，副歌开播时同一个地址直接命中；
-    // 字节也留在手里（ADR-0003）—— 副歌一开播就能直接装进播放器。
+    // 取下来（分几趟 fetch）：字节留在手里（ADR-0003）—— 副歌一开播就能直接装进播放器，
+    // 不用让浏览器按同一个地址再请求一次。
     // 这一趟**排在最后**：当前片段、预取片段都到手了才轮到她（ADR-0005 / ADR-0010）。
     const p = (async () => {
       try {
         // 走片段那条路同一个函数：它认得出「这个响应不是一段」
         // —— **不认的话**会把不像一段的字节留在手里（喂错位置）。
-        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, totalSec);
+        // 分块顺序取（ADR-0044）：这一块是 46 秒 ≈ 750KB —— 一次下手会把同一拍里的
+        // 小请求（点「进入下一首」的 /ready 就在这一拍）压在它后面（实测 1.97s）。
+        // 分成 48KB 一块顺序取 ⇒ 同一拍里最多只有 48KB 在飞 ⇒ 小请求不等它。
+        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, songId, totalSec, { chunked: true });
         if (pl.rememberClipBytes) pl.rememberClipBytes(url, got.bytes);
         return 'ok';
       } catch { return 'failed'; }   // 取不到也不拦着：副歌开播时照旧现取
@@ -906,23 +919,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
 
   // 这一段该有多大：服务端按 CLIP_BPS 重编码（`js/chorus-core.js` 里**两边共用**的那份常量）
   // ⇒ 一秒 CLIP_BYTES_PER_SEC 字节。拿回来的字节远大于这个 ⇒ 那**不是一段**
-  // ⇒ 认出来、当成「这一段切不出来」，别把它当成 3 秒片段喂给播放器（那会播错位置）。
-  // 取这一段的字节（取不到就抛 ⇒ 调用方决定回落）
-  // `headers` 用来标「这是预取」：服务端据此把预取排在正式取后面（ADR-0004 的并发规矩）。
-  async function fetchSegmentBytes(url, headers) {
-    const res = await fetch(url, headers ? { headers } : {});
-    if (!res || !res.ok) {
-      // 状态码也带在错误上：404 有特别含义（服务端**不认这个歌号**）⇒ 调用方要分开处理。
-      const e = new Error(`clip ${res && res.status}`);
-      e.status = res ? res.status : 0;
-      throw e;
-    }
-    const bytes = await res.arrayBuffer();     // 读掉：浏览器才把它留在 HTTP 缓存里
-    const type = (res.headers && res.headers.get && res.headers.get('content-type')) || 'audio/mpeg';
-    return { bytes, type };
-  }
-
-  // 这份字节像不像「一段」（不像 ⇒ 当成「这一段切不出来」，ADR-0046：没有整首可退）。
+  // ⇒ 当成「这一段切不出来」，别把它当成 3 秒片段喂给播放器（那会播错位置）。
+  //
   // 上限怎么算（每个数都有出处，别凭感觉调）：
   //   · 一段该多大：服务端按 CLIP_BPS 重编码 ⇒ 一秒 CLIP_BYTES_PER_SEC 字节
   //     （常量在 js/chorus-core.js：服务端与浏览器共用一份，改码率两边一起改）；
@@ -934,16 +932,22 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   //     （下限取「这一段自己该有多大」：免得 d 很大时把 legit 的一段误判掉。）
   // 判错的后果：把不像一段的字节留在手里 ⇒ 喂错位置（所以宁可宽松一点也不可太紧）。
   // 3 秒的一段 ≈ 48KB ⇒ 上限 ≈ 128KB；一首十秒的歌就有 160KB ⇒ 认得出不是一段。
-  function looksLikeSegment(buf, durSec, songSec) {
-    const bytes = buf && buf.byteLength ? buf.byteLength : 0;
-    if (!bytes) return false;
+  //
+  // 这个上限只有一个用处：认得出「这不是一段」（不像一段就当这一段取不到，ADR-0046）。
+  function segmentByteLimit(durSec, songSec) {
     const d = Math.max(1, Math.round(Number(durSec) || 1));
     let limit = Math.min(CLIP_MAX_BYTES, d * CLIP_BYTES_PER_SEC * 2 + 32 * 1024);
     const total = Math.round(Number(songSec) || 0);
     if (total > 0) {
       limit = Math.min(limit, Math.max(Math.round(total * CLIP_BYTES_PER_SEC * 0.5), d * CLIP_BYTES_PER_SEC * 2));
     }
-    return bytes <= limit;
+    return limit;
+  }
+  // 这份字节像不像「一段」（不像 ⇒ 当成「这一段切不出来」，ADR-0046：没有整首可退）。
+  function looksLikeSegment(buf, durSec, songSec) {
+    const bytes = buf && buf.byteLength ? buf.byteLength : 0;
+    if (!bytes) return false;
+    return bytes <= segmentByteLimit(durSec, songSec);
   }
 
   // 取这一段的字节，并认一认它是不是「一段」。
@@ -951,8 +955,17 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 服务端硬依赖 ffmpeg（ADR-0046）⇒ 正常情况下只会是一段；万一不是，
   // 宁可这一段没声音，也不要把整首当成这一段喂给播放器（那会播错位置）。
   // `songSec` = 这一首有多长（算上限用；取别的歌时传它自己的长度）。
-  async function takeSegment(url, durSec, headers, songSec) {
-    const { bytes, type } = await fetchSegmentBytes(url, headers);
+  // `opts.chunked` ⇒ 分块顺序取（ADR-0044）：只有副歌片段（46 秒 ≈ 750KB）要分。
+  //
+  // 取字节的办法在 `js/room-page/clip-fetch.mjs`（ADR-0044：分块顺序取）；
+  // 状态码错也带在错误上：404 有特别含义（服务端**不认这个歌号**）⇒ 调用方要分开处理。
+  async function takeSegment(url, durSec, headers, songId, songSec, opts = {}) {
+    const { bytes, type } = await fetchClipBytes(url, headers, {
+      chunked: !!opts.chunked,
+      maxBytes: segmentByteLimit(durSec, songSec),
+      // ADR-0046：没有整首可退 ⇒ 服务端代理过来的整首不必下下来（认出来太大就当场放弃）。
+      abortIfTooBig: true,
+    });
     if (looksLikeSegment(bytes, durSec, songSec)) return { bytes, type };
     const e = new Error('clip 响应体不像一段');
     e.status = 0;
@@ -987,11 +1000,13 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         // 它不该挡在「马上要播的那一段」前面。切不出来（400 / 502）由下面统一记 failed。
         // 服务端不认这个歌号了 ⇒ 追它没有意义（必然 404），别再发请求（ADR-0041）。
         if (songId && clipGone.has(songId)) { mark('failed'); return 'failed'; }
+        // 这一首已经证实切不出来（502）：别再发请求（ADR-0048）
+        if (songId && clipDead.has(songId)) { mark('failed'); return 'failed'; }
         const url = pl.clipSrcFor(audioBaseOf(s, songId), win.t, win.d);
         // 「这一首有多长」：算响应体上限要用它（`looksLikeSegment`）。
         // 取**别的**歌（下一首）时传它自己的长度（`opts.totalSec`）—— 用这一首的长度会把上限算错。
         const songSec = (opts.totalSec > 0) ? opts.totalSec : s.songDuration;
-        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, songSec);
+        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, songId, songSec);
         // 字节留在手里（ADR-0003）：换段时直接装进播放器，起播不再等网络
         if (pl.rememberClipBytes) pl.rememberClipBytes(url, got.bytes);
         mark('ok');
@@ -999,6 +1014,12 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       } catch (e) {
         // 404 = 服务端不认这个歌号了 ⇒ 记下来，后面别再追（ADR-0041）。
         if (e && e.status === 404 && songId) clipGone.add(songId);
+        // 502 = 这一段**切不出来**（"文件读不到，或者不是音频"，`server/clip.mjs` 的 cutClip）：
+        // 这是那个文件自己的性质（DAV 上读不到 / 压根没音频帧），多半不是一时的抖动 ——
+        // 同一首的每一段再问一次还是 502（ADR-0048）⇒ 记下来，后面的段不再发请求。
+        // 别再按 PIPE_MAX_TRIES 把每一块都等 2 秒重试：那要白占 20 秒网络和服务端的 ffmpeg 名额，
+        // 还会把换歌门拖到 AWAIT_LOAD_MS（8 秒）超时 —— 大家干等，等到还是静音。
+        if (e && e.status === 502 && songId) clipDead.add(songId);
         /* 取不到：下面统一记 failed */
       }
       mark('failed');
@@ -1080,6 +1101,11 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
           console.info('[clip] 这一首还没有歌号，没法放');
           return;
         }
+        // 这一首已经证实切不出来（502，ADR-0048）⇒ 别再发请求：这一首的每一段都会是 502。
+        if (clipDead.has(s.songId)) {
+          console.info('[clip] 这一首切不出来（服务端已证实），不再发请求：', s.songId);
+          return;
+        }
         // 片段模式：只取这一段（猜歌段就 3-5 秒），整首一个字节都不下（`js/room-page/SPEC.md`「问题与验收判据」一节 G1）
         const win = clipWindow(s);
         const url = pl.clipSrcFor(base, win.t, win.d);
@@ -1091,7 +1117,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
             // 字节已经在手边（ADR-0003 的预取）：取过一次、也认过了 ⇒ 直接装
             await pl.setExternalSong({ ...song, total: knownTotal, src: url }, { clip: win });
           } else {
-            const got = await takeSegment(url, win.d, null, s.songDuration);
+            const got = await takeSegment(url, win.d, null, s.songId, s.songDuration);
             // 字节留在手里（ADR-0003）：播放器直接用这份，不用再让浏览器回源一次
             if (pl.rememberClipBytes) pl.rememberClipBytes(url, got.bytes);
             await pl.setExternalSong({ ...song, total: knownTotal, src: url }, { clip: win });
@@ -1103,12 +1129,16 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
             if (s.songId) clipGone.add(s.songId);
             return;
           }
+          // 502 还多一层意思：那个文件自己就切不出来（ADR-0048）⇒ 记下来，同一首的其他段不用再试。
+          if (e && e.status === 502 && s.songId) clipDead.add(s.songId);
           // 这一段切不出来（400 / 502）⇒ **没有整首可退**（ADR-0046）：抛出去 ⇒
           // 音频预载那套会重试几次（js/room-audio.js），都不成就不出声（这一题照常计时、照常能猜）。
           console.info('[clip] 这一段切不出来：', s.songId, String((e && e.message) || e));
           throw e;
         }
-      } finally { if (preloadPendingId === s.songId) preloadPendingId = ''; }
+      } finally {
+        if (preloadPendingId === s.songId) preloadPendingId = '';
+      }
     },
     // 这一首有多长（0 = 不知道）：
     // 片段模式：整首长度服务端已经知道（?info=1 的 total）——**立刻返回，不等网络**

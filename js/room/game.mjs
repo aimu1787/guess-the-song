@@ -17,6 +17,9 @@ export function createGame(ctx) {
     // 进门就同步落锁（第一个 await 之前），重入的直接返回；出错时 finally 里解锁。
     if (room.startLock) return { ok: false, error: '正在开局，等一下就好', changed: false };
     room.startLock = true;
+    // 「正在开局」这个窗口里不许取消准备（ADR-0047）：曲库在验、歌在抽，这时候取消拦不住。
+    // 这个标记进快照 ⇒ 页面把那颗「准备」按钮按下去（灰掉），也省得点了挨一句「正在开局」。
+    room.startingUp = true;
     try {
       const check = canStart(room);
       if (!check.ok) return { ok: false, error: check.why, changed: false };
@@ -76,6 +79,7 @@ export function createGame(ctx) {
       return { ok: true, changed: true };
     } finally {
       room.startLock = false;   // 出错也要解锁：不然这个房间再也开不了赛
+      room.startingUp = false;  // 开局这段路走完了（或走砸了）⇒ 窗口关上
     }
   }
 

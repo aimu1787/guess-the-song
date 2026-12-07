@@ -50,6 +50,17 @@ const advance = (ms) => { fakeNow += ms; };
 before(() => { Date.now = () => fakeNow; });
 after(() => { Date.now = realNow; });
 
+// ADR-0047：大厅里的「准备」不等开局（开局在后台跑）⇒ 等它跑完再往下走。
+async function waitStarted(store, roomId) {
+  for (let i = 0; i < 100; i += 1) {
+    const room = store.rooms.get(roomId);
+    // 开局跑完了：相位离开大厅、后台那趟也收了尾（startingUp 落下 ⇒ 起点也定了）
+    if (room.phase !== 'lobby' && !room.startingUp) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error('开局没在预期时间内发生');
+}
+
 // 造一个单排房间（两首歌），推进到「猜歌阶段已在跑」。
 async function soloRoomGuessing({ duration = 200 } = {}) {
   const dav = fakeDav({ duration });
@@ -66,6 +77,7 @@ async function soloRoomGuessing({ duration = 200 } = {}) {
   const pidB = joined.body.pid;
 
   await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
+  await waitStarted(store, roomId);
   advance(COUNTDOWN_MS + 10);
   await store.tick();
   await call(store, 'POST', `/api/room/${roomId}/loaded`, { part: 'seg1' }, pidA);
@@ -87,6 +99,7 @@ async function soloRoomStarting({ duration = 200 } = {}) {
   const joined = await call(store, 'POST', `/api/room/${roomId}/join`, { name: '乙' }, pidA);
   const pidB = joined.body.pid;
   await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
+  await waitStarted(store, roomId);
   advance(COUNTDOWN_MS + 10);
   await store.tick();
   const room = store.rooms.get(roomId);

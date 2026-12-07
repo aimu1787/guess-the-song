@@ -47,4 +47,5 @@
 - **快照里没有 `chorusAt` 了**：副歌起点只走 `?info=1`；`room.chorusAt` / `room.chorusBySong` / `chorusCache`（进程内与 SQLite）都没了。**`chorus_cache` 表留着不删** —— 仓库没有迁移机制，DROP 要动部署库，而表空着无害。
 - **歌长只有服务端一条路**：精确值来自「info 缓存 → ffprobe 探测 → 后台等精确值」；客户端的时长徽章只读快照里的 `songDuration`。
 - **单机页不受影响**：它走 `js/player.js` 的 `loadSong()`（自己那条整首连着放的路），与房间页无关 —— `analyzeChorus()` / `prefetchChorus()` / `playChorus()` 全部保留。
+- **顺带改了 ADR-0044 的一处行为**（那条 ADR 本身仍成立）：`js/room-page/clip-fetch.mjs` 的 `fetchClipBytes()` 多了 `abortIfTooBig` —— 服务端把整首代理过来时，**认出来太大就当场放弃**（只下了第一块 48KB），不再「整段取一次」把整首下下来。理由：没有整首可退 ⇒ 那一大块下下来也没有去处（G1「整首请求数 = 0」在服务端坏掉时也成立）。ADR-0044 的「退回整段取一次」那条分支留着（`abortIfTooBig` 为假时走它）。
 - **部分取代的既有 ADR**：ADR-0009（「客户端学服务端能不能切」那半）、ADR-0010（「退回客户端报歌长」那半）、ADR-0036（客户端报排期那一半）、ADR-0040（「只有整首模式才报副歌起点」那半）、ADR-0041（「切不出来照旧回落整首」那半）—— 各自文件顶上已加取代说明。

@@ -98,7 +98,7 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:67
 
 - 键集合：
 
-  `id` `mode` `phase` `updatedAt` `createdAt` `ownerId` `debug` `totalSongs` `soloDur` `tempo` `practice` `sides` `players` `score` `playerScores` `playerTimes` `solvedCount` `leftScores` `songIndex` `usedSongs` `songs` `library` `davState` `davCfg` `nameOrder` `chat` `log`
+  `id` `mode` `phase` `startingUp` `updatedAt` `createdAt` `ownerId` `debug` `totalSongs` `soloDur` `tempo` `practice` `sides` `players` `score` `playerScores` `playerTimes` `solvedCount` `leftScores` `songIndex` `usedSongs` `songs` `library` `davState` `davCfg` `nameOrder` `chat` `log`
 
   `tempo` 是猜歌时长档位（`short` | `mid` | `long`）—— 题长与段长**不落盘**：它们由档位推出来，重启时 `makeRoom({tempo})` 会重新算（落两份就多一份可能对不上的真相）。旧记录里的 `'normal'` / `'practice'` 由 `restoreTempo()` 翻译（`'normal'` ⇒ 长档 60 秒、保持老房间的节奏；`'practice'` ⇒ 短档 + 练习标记）。
 
@@ -150,7 +150,7 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:67
 - **`side`**：进队 / 换队。**第一个进队的人是队长**；队长可改本队队名，队长离开后后面的人依次接任。点队伍按钮**只高亮、不 join**（以前点队伍就进房、再点「加入房间」又 join 一次 → 同名两个身份），真正进房是 `join`。
 - **`rename`**：改队名，改完双方都看到新名字；**输入框正在编辑时不能被状态推送覆盖**（否则改名永远发不出去）。
 - **`start`**：`startGame()` 有进门同步落锁（`js/room/game.mjs:17` 闸门 / `:18` 落锁 / `:64` finally 解锁），第二个并发 `start` 拿到「正在开局，等一下就好」。
-- **`check`**：`verifyLibrary(room)` 真去列一次曲库，结果记 `room.davState`（`status` = ok / empty / error、`count`、`error`）并随快照下发（`state.dav`，**不含任何凭据**）；「开始猜歌」只在 `dav.status === 'ok'` 时可用，点下去服务端**再验一次**，不通过就返回错误（「连不上 WebDAV 曲库：…」「曲库是空的：…」），**不会开出播不出歌的局**。建房（`POST /api/room`）时先建会话并扫一次曲库，连不上 / 0 首 / 没给地址一律报错、房间不建（`makeRoom` 在检查通过之后才调用）。**建房请求体多一个 `tempo`**（`short` | `mid` | `long`；认不出来的当中档；练习房另送 `practice: true`）—— 房建好时档位就定死（不变量 13）。**练习房建完直接开赛**（`startGame()`），不进大厅、不用点「准备」；开不了局就回 400。
+- **`check`**：`verifyLibrary(room)` 真去列一次曲库，结果记 `room.davState`（`status` = ok / empty / error、`count`、`error`）并随快照下发（`state.dav`，**不含任何凭据**）；「开始猜歌」只在 `dav.status === 'ok'` 时可用，点下去服务端**再验一次**（**在开局之前**验，ADR-0047）—— 不通过就不开局，**错误写进房间日志**（不再进那发 `/ready` 的响应），**不会开出播不出歌的局**。建房（`POST /api/room`）时先建会话并扫一次曲库，连不上 / 0 首 / 没给地址一律报错、房间不建（`makeRoom` 在检查通过之后才调用）。**建房请求体多一个 `tempo`**（`short` | `mid` | `long`；认不出来的当中档；练习房另送 `practice: true`）—— 房建好时档位就定死（不变量 13）。**练习房建完直接开赛**（`startGame()`），不进大厅、不用点「准备」；开不了局就回 400。
 - **`bid`**：见「拍卖与选起点」；开场倒计时没走完（`countdownDone` 为假）拒绝（页面按钮是灰的、下面写「开场倒计时结束才能出价，等一下。」），猜歌权已转出也拒绝。
 - **`duration-solo`**：建房时设定每首秒数（`clampInt(…, 1, 30, 3)`），大厅与加入页渲染成「难度 X（每首 N 秒）」（难度 易 5 / 中 3 / 难 1，`DIFFICULTY` + `difficultyText()`）。**（原来的 `duration` 没有了，ADR-0046：歌长不再由客户端上报 —— 服务端自己等精确值，见「服务端自己拿歌长」）**
 - **`songs`**：一局几首（默认拍卖 10、单排 21），**只在建房时设定**；进房后 `case 'songs'` / `case 'duration-solo'` 在单排模式一律 400（「…只能在建房时设定」），大厅只有一行只读「一局 N 首 · 每首 N 秒（房主建房时设定）」。
@@ -161,6 +161,7 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:67
 - **`cancel-countdown`**：见「阶段与时钟」；单排分支把 `nextSongAt` 清零、撤掉自己的 `ready`，回到「还差人（或还差加载）」。
 - **`guess`**：单排所有人可猜、拍卖只有正在猜的那一队可猜；判定见「猜歌判定」。日志只写「某某 猜对了，+N 分（用了 x.x 秒）」（`cls: 'ok'`，不写歌名 —— 日志里写歌名等于中途剧透）与「某某 猜「xxx」，不对」（`cls: 'err'`，带 `by`）。猜错的记录由服务端写（以前是 `addChat` 一条「猜《xxx》」，会与本机提示重复）。**「xxx」是脱敏后的**（ADR-0026，不变量 18）—— 猜错那句里的歌名同样换成方块；判定拿**原文**比，脱敏只作用于给别人看的文字。回应里带 `masked` 标记（被脱敏了）⇒ 页面给**猜的人**弹一句提示。
 - **`ready`**：大厅开关（状态没变什么都不做）；**副歌里是「进入下一首」的开关**：按「点一下准备、再点一下取消」处理，取消时同时把 `room.nextSongAt = 0` 作废已开数的 3 秒，并记「X 取消了准备，先等一下」。**取消是撤回换歌倒计时的唯一办法**（倒计时开数后不会自己停，ADR-0017）。两种模式共用。
+- **大厅里点「准备」触发开局时，这一发立刻返回，开局在后台跑**（ADR-0047）：回应是 `{ok:true, starting:true}`，点的人不干等那 0.7 秒（线上实测 715ms ⇒ <150ms）；曲库检查与抽歌照旧在**开局之前**跑完（不通过就不开局），只是不占着这发响应。**开局窗口里（`room.startLock`，快照上体现为 `startingUp`）不许取消准备** —— 收回准备被挡成 400「正在开局，等一下就好」；**开局失败 ⇒ 错误写进房间日志**（房里的人都看得到），房间留在大厅。`startingUp` 进快照（字段只许加，不变量 1）。
 - **`chat`**：聊天只记人和房间的事；唱机播报不进聊天（客户端 `PLAYBACK_NOISE` 过滤），出价也写进聊天（「出价 N 秒」）。**消息进房间之前先脱敏**（ADR-0026，不变量 18）：命中歌名的那一段换成方块，写进 `room.chat` 的是脱敏版；回应里带 `masked` 标记 ⇒ 页面给**写的人**弹一句「你这句话含歌名，已遮住」。
 - **`rematch`**：见「结算与重开」。
 - **`state`** / **`debug`**：查快照 / 调试房（只有 `debug` 房在猜歌阶段下发歌名）。
@@ -184,6 +185,7 @@ export function createRoomStore(dav, store = null)  // js/room.mjs:67
 - **文件名次序谁说了算**：`serve.mjs` 的 `davReadTitle()` 先用内嵌标签 / 曲库里 `<文件名>.json` 拿到歌名，再拿它跟文件名破折号两边比 —— 对得上右边就是「歌手 - 歌名」、对得上左边就是「歌名 - 歌手」（`out.order`）；其次用 json 里记的 `order`；页面建房时传的 `nameOrder`（localStorage，没设置过永远是 `artist`）只当最后兜底。`pickSong()` 按 `meta.order` 拆文件名（比较用 `titleMatch()`，只做归一化后的相等判断）。**不要拿页面的次序去否定曲库里的数据** —— 早先那份实现一见两者不一致就把 json 的歌名歌手清空，结果「歌名 - 歌手」的曲库在在线模式里全反过来。
 - **拆名与补缺**：`splitName(stem, order)`（`'artist'` = 左边是歌手，`'title'` = 左边是歌名）；歌手缺了就用文件名补，补上来的正好等于歌名（次序猜反了）就换另一种拆法（`swap`）。「歌手 == 歌名」的废话歌手清空。
 - **`pickSong()`**：抽歌、清 `loaded`、写 `room.songs` / `usedSongs`；随机**不放回**，整池抽完才重洗。`MIN_SONG_SEC`（= `CHORUS_LEN` + 1）过滤太短的歌（可播长度「整首时长 − 副歌起点」仍要够一个完整副歌窗口）；时长未知时放行，抽歌异常不得阻断开局。
+- **读不出来的歌不进房间**（ADR-0048）：`PROPFIND` 列出来只证明「这个路径在目录里」，不证明「GET 得出来」。`dav.readTitle()` 因此多报一个 `readable`（`davRead` 成功为真；一个字节都读不到为假）：`readable === false` ⇒ 这一首**换一首**，记进 `ctx.caches.badFiles`（`rel → 首次读失败的时刻`，**10 分钟**过期 —— 判据是「这次读不到」，NAS 同步完就该恢复），写房间日志「曲库里这首读不出来，换一首：<歌名>」。`chooseSongRel()` 的随机与兜底两条路都要跳过黑名单，否则会「抽到 → 退回 → 又抽到同一个」空转；`pickSong()` 的重抽最多 `MAX_PICK_TRIES` 次，全坏时写日志「读不出来的歌太多，这一首先放着（可能不会有声音）」并照常开局（**静音的一轮也比开不了局强**）。下一首同理：`planNextSongSegments()` 读到 `readable === false` ⇒ 记黑名单 + `repickNextSong()`（最多 `MAX_NEXT_REPICKS` = 3 次）。线上事故：曲库里一个非 UTF-8 文件名的文件被双重编码成 404，抽进房间后那一轮静音、换歌门硬等 8 秒超时（`docs/adr/0048-*.md`）。
 - **不透明 songId**：房间里只下发 `songKey`（稳定缓存键，不泄露文件名），`songId → rel` 的映射只在服务端；猜歌阶段服务端也不下发歌名（只有 `debug` 房带）。
 - **副歌起点只有一个来源**（ADR-0046）：服务端算出来的 `?info=1` 的 `chorusAt`（缓存在 clip 目录里）⇒ **房间里不再有 `chorusAt` 这个字段**（客户端也不上报 ⇒ `/chorus` 动作没了 ⇒ 进程内 `chorusCache` 与 SQLite `chorus_cache` 都没人写；表留着不删，仓库没有迁移机制）。客户端问不到起点时**从歌内 0 秒起放一段**（`?t=0&d=45`），并在状态行说明。
 - **`songKey` 跨重启稳定**：`songKeyFor()` 生成新 key 时顺手 `setKey()`，同一文件跨重启、跨房间都是同一个 key，浏览器里按 `songKey` 存的副歌缓存才不会作废。

@@ -201,7 +201,10 @@ describe('CHANGELOG.md', () => {
     const notes = renderReleaseNotes(rel);
     assert.ok(notes.includes('## 重点更新'));
     assert.ok(notes.includes('## 怎么跑起来'));
-    assert.ok(!notes.includes('改进与修复'), '这一版的更新记录里没有改进与修复，就别留那个标题');
+    // 「改进与修复」那一节：数据里有就出现，没有就别留一个空标题（0.1.0 没有，0.2.0 有）
+    const hasFixes = !!(rel.fixes && rel.fixes.length);
+    assert.equal(notes.includes('## 改进与修复'), hasFixes,
+      hasFixes ? '这一版有改进与修复，就该有那一节' : '这一版没有改进与修复，就别留那个标题');
     // 贡献者：这一版没有人可写（仓库主人自己不用列）⇒ 整节不出现
     assert.ok(!notes.includes('贡献者'), '没有贡献者就别留那个标题');
     assert.ok(!renderChangelog(RELEASES).includes('贡献者'), 'CHANGELOG.md 里也别留那个标题');

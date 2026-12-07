@@ -1,6 +1,6 @@
 {
   "name": "guess-the-song",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "歌er特熟：随机抽一首歌按起点与时长播，猜歌名；另有单排与拍卖的房间竞猜模式",
   "type": "module",
   "license": "MIT",

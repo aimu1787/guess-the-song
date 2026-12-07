@@ -109,4 +109,19 @@ describe('ADR-0038 · 「正在加载中…」任何时候都不弹', () => {
     assert.equal(els.countNum.textContent, '3');
     assert.equal(els.countCap.textContent, '大家都准备好了，比赛开始');
   });
+
+  test('正在开局（ADR-0047）：后台开局那不到一秒里给一层遮罩', () => {
+    // 大家都点完「准备」⇒ 服务端在后台开局（曲库在验、歌在抽）⇒ 这层遮罩是
+    // 告诉人「在开局了」，不是 ADR-0038 说的「正在加载中…」（那一层永远不弹）。
+    const { els } = run(snap({ phase: 'lobby', startingUp: true }));
+    assert.equal(els.countVeil.hidden, false, '该有遮罩');
+    assert.equal(els.countNum.textContent, '', '这一层没有数字');
+    assert.equal(els.countCap.textContent, '正在开局…');
+    assert.equal(els.btnCancelReady.hidden, true, '开局那一下不许取消准备');
+  });
+
+  test('开局跑完（startingUp 落）：遮罩收起（倒计时还没到就什么都不弹）', () => {
+    const { els } = run(snap({ phase: 'lobby', startingUp: false }));
+    assert.equal(els.countVeil.hidden, true, '不该弹遮罩');
+  });
 });

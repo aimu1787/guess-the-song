@@ -72,7 +72,8 @@ export function createRoomStore(dav, store = null) {
   //   · knownShort 是读 durationCache 的谓词（**不是状态**）→ 跟着选歌族住在 js/room/songs.mjs。
   // 副歌起点缓存（chorusCache）已删（ADR-0046）：副歌起点只由服务端分析整首得出
   // （?info=1 的 chorusAt），客户端不再上报 ⇒ 没有「谁先算出来共享给全房间」这回事。
-  const caches = { durationCache: new Map() };
+  // badFiles 是 ADR-0048 留下的：读不出来的文件记在这儿，10 分钟内不再抽它。
+  const caches = { durationCache: new Map(), badFiles: new Map() };
   // 曲库相对路径 → 歌长（秒）。抽歌时读出来了就记住：
   //   · 被判定太短、退回曲库的那一首，下次抽到不用再读一遍（I/O 有界，见 js/room/songs.mjs 的 MAX_PICK_TRIES）；
   //   · 副歌里的 prepareNextSong 是同步函数，只能靠这份缓存提前避开已知的短歌（那里不能 await）。

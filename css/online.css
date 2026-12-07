@@ -335,6 +335,8 @@
   /* 这层只数倒计时（ADR-0037）：不再有「正在加载中」那一支，
      也就没有半透明的加载态、没有 soft 例外 —— 遮罩一出现就是要开始比赛，它就该挡住。 */
   .countnum{ font-family:inherit; font-weight:800; font-size:96px; line-height:1; color:var(--accent); font-variant-numeric:tabular-nums; text-shadow:0 8px 40px var(--text-halo); }
+  /* 「正在开局…」那一层没有数字（ADR-0047）⇒ 空的那块别占位，标题才居中。 */
+  .countnum:empty{ display:none; }
   .countcap{ font-family:inherit; font-weight:500; font-size:14px; line-height:1.4; color:var(--muted); text-align:center; }
   .countcancel{ background:var(--surface); border:1px solid var(--ring-strong); color:var(--ink); padding:9px 18px; border-radius:10px; font-family:inherit; font-weight:500; font-size:13px; line-height:1; cursor:pointer; }
   .countcancel[hidden]{ display:none; }

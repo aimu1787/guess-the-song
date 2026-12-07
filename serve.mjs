@@ -18,7 +18,7 @@ import { assertFfmpeg, warmInfo } from './server/clip.mjs';
 // 服务端自己拿歌长（ADR-0010）：info 缓存命中就是精确值，否则 ffprobe 远程探一下（估计值）。
 import { songDurationFor } from './server/duration.mjs';
 // DAV 客户端助手（4c 搬出）：会话探活与曲库读文件要用；转发面在 server/dav-proxy.mjs 里
-import { PROPFIND_BODY, encodeRel, basicAuth, fetchRetry, readBodySafely, davListFiles, davReadTitle } from './server/dav-proxy.mjs';
+import { PROPFIND_BODY, encodeRel, basicAuth, fetchRetry, readBodySafely, davListFiles, davReadTitle, displayRel } from './server/dav-proxy.mjs';
 // 路由表（4e 搬出）：/version、/dav/*、/scrape、/api/room*、静态兜底全在 server/router.mjs
 import { createRouter } from './server/router.mjs';
 // 版本号：全仓库只有 js/version.mjs 这一处手写（ADR-0027）
@@ -74,6 +74,8 @@ const roomStore = createRoomStore({
     if (!sess) return [];
     return await davListFiles(sess);
   },
+  // 给人看的路径（非 UTF-8 的条目在 rel 里是百分号形式，页面/日志要用解出来的名字）
+  displayRel,
   readTitle: async (sid, rel, opts = {}) => {
     const sess = getSession(sid);
     if (!sess) return { title: '', artist: '' };
