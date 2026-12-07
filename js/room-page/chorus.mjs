@@ -9,7 +9,7 @@
  *   - 结算后算不算「还在副歌里」（settledIsChorus）。
  *
  * 副歌起点只有一个来源：服务端 ?info=1（`server/clip.mjs` 的分析结果）。
- * 客户端**不许**自己算（那要拉整首，ADR-0044 之后整首这条路已经没有了）。
+ * 客户端**不许**自己算（那要拉整首，ADR-0046 之后整首这条路已经没有了）。
  * 算不出起点 ⇒ 从歌内 0 秒起放同样长的一段（?t=0&d=45，server/SPEC.md 的 BL-62）。
  *
  * 播放器（player）与 <audio> 都在页面末尾才准备好，所以一律经
@@ -55,7 +55,7 @@ export function createChorusRuntime({ mode = 'solo', els, hooks = {}, song = nul
   let chorusKickAt = 0;      // 下次允许拉起副歌的时刻（拉起一次歇 1.5 秒，别反复起播）
   let chorusKicking = false; // 正在拉起副歌
   // 这一首的副歌段切不出来过（400 / 502）⇒ 这一首不再试副歌段，
-  // 直接放「歌内 0 秒起的那一段」（没有整首可退，ADR-0044）
+  // 直接放「歌内 0 秒起的那一段」（没有整首可退，ADR-0046）
   const clipBroken = new Set();
 
   const player = () => (h.getPlayer ? h.getPlayer() : null);
@@ -131,7 +131,7 @@ export function createChorusRuntime({ mode = 'solo', els, hooks = {}, song = nul
     // —— 片段模式（阶段 8 · S8-5）——
     // 副歌起点**只认 ?info=1 问回来的那一个**（服务端算，客户端不许自己算）：
     // 在这儿再算一遍，窗口就会跟预取那一段对不上，浏览器缓存命不中，同一段音频白下一遍（G2「一首歌 ≤2 个片段」直接破）。
-    // 客户端上报副歌起点那条链已删（ADR-0044）：整首要靠它算，服务器硬依赖 ffmpeg 之后不需要了。
+    // 客户端上报副歌起点那条链已删（ADR-0046）：整首要靠它算，服务器硬依赖 ffmpeg 之后不需要了。
     const plan = (song && song.clipPlanFor) ? song.clipPlanFor(s.songId) : null;
     // 这一首**问过、没问到**（unknown，song.mjs 的 clipUnknownFor）：副歌起点无从谈起 ⇒ 按「从 0 秒起」处理
     const unknown = !!(song && song.clipUnknownFor && song.clipUnknownFor(s.songId));
@@ -163,7 +163,7 @@ export function createChorusRuntime({ mode = 'solo', els, hooks = {}, song = nul
           loaded = true;
         } catch (e) {
           console.info('[clip] 副歌这一段切不出来：', String((e && e.message) || e));
-          // 没有整首可退（ADR-0044）⇒ 退到「歌内 0 秒起的那一段」；还是切不出来就这一轮不出声。
+          // 没有整首可退（ADR-0046）⇒ 退到「歌内 0 秒起的那一段」；还是切不出来就这一轮不出声。
           if (wantChorus) {
             clipBroken.add(s.songId);
             seg = { t: 0, d: CHORUS_LEN };

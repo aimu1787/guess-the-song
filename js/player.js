@@ -346,7 +346,7 @@ export function createPlayer(opts) {
   /* ================= 外部给歌（组队页用：歌、封面都来自房间） ================= */
   // 外部给歌（房间页用）：歌、封面都来自房间。
   //
-  // **这里没有整首那条路**（ADR-0044）：服务端硬依赖 ffmpeg，没有 ffmpeg 服务就起不来；
+  // **这里没有整首那条路**（ADR-0046）：服务端硬依赖 ffmpeg，没有 ffmpeg 服务就起不来；
   // 房间页的音频一律是「歌里的某一段」（?t=&d=），整首一个字节都不下。
   // 单机页的整首连着放走的是 loadSong()（它自己那条路），跟这里没关系。
   const chorusJobs = new Map();    // 副歌 key → Promise（同一首只算一次：换歌时点两下不会排两趟解码）
@@ -459,7 +459,7 @@ export function createPlayer(opts) {
       if (bytes && bytes.byteLength) song.src = blobFor(song.src, bytes, 'audio/mpeg');
       audio.setAttribute('data-clip-base', String(clip.t));          // 片段模式的标记（没装上片段时必须没有这个属性）
     } else {
-      // **没有整首模式**（ADR-0044）：房间页只装片段；这里只是把「整首地址」记下来
+      // **没有整首模式**（ADR-0046）：房间页只装片段；这里只是把「整首地址」记下来
       //（切片段的地址要从它拼出来），音频本身让 <audio> 按片段地址去取。
       p.clip = null;
       p.mediaBase = 0;
@@ -499,7 +499,7 @@ export function createPlayer(opts) {
     clearTimeout(waitTimer);
     if (clip) {
       // 片段模式：audio.duration 只是这一段的长，不许写进 playable/total（`js/room-page/SPEC.md` 的「播放器接口」一节 P2）
-      if (mediaErr) { p.loading = false; throw mediaErr; }    // 切不出来 → 交给调用方（没有整首可退，ADR-0044）
+      if (mediaErr) { p.loading = false; throw mediaErr; }    // 切不出来 → 交给调用方（没有整首可退，ADR-0046）
     } else if (isFinite(audio.duration) && audio.duration > 0) {
       p.song.playable = audio.duration;
       if (!p.song.total) p.song.total = audio.duration;
@@ -716,7 +716,7 @@ export function createPlayer(opts) {
     const hit = lsGet(key);
     if (hit && hit.v === CHORUS_V && hit.total === total && isFinite(hit.at)) return { at: hit.at, cached: true };
 
-    // 播放那一趟已经把这一整首歌拉下来了？—— 房间页没有整首那条路（ADR-0044），
+    // 播放那一趟已经把这一整首歌拉下来了？—— 房间页没有整首那条路（ADR-0046），
     // 所以这里**只可能**自己取（单机页的「♪ 播放副歌」走的就是这条）。
     const res = await fetch(song.fetchSrc || song.src);
     if (!res.ok) throw new Error(`取音频失败（HTTP ${res.status}）`);
@@ -1148,7 +1148,7 @@ export function createPlayer(opts) {
       let target = at;
       if (p.mediaSpan) {
         // 片段模式：这一段不一定在手头这份音频里（换段、换副歌都会跑到别处）——
-        // 不在就现取这一段（还是不整首下）；切不出来就**不出声**（没有整首可退，ADR-0044）。
+        // 不在就现取这一段（还是不整首下）；切不出来就**不出声**（没有整首可退，ADR-0046）。
         if (!inMedia(at, 0.3)) {
           const ok = await loadClipWindow(at, Math.min(len, CLIP_MAX_SEC));
           if (seq !== p.segSeq) return;                  // 等的时候又点了别的：这一段作废

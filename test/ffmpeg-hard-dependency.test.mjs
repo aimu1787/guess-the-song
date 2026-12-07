@@ -1,4 +1,4 @@
-// ADR-0044：ffmpeg 是硬依赖 —— 没有「没装 ffmpeg 就放整首」这条降级路。
+// ADR-0046：ffmpeg 是硬依赖 —— 没有「没装 ffmpeg 就放整首」这条降级路。
 //
 // 这一篇钉三件事：
 //   ① 服务端探不到 ffmpeg ⇒ **起不来**（`assertFfmpeg()` 抛错；`serve.mjs` 打印中文错误并 exit 1）；
@@ -22,7 +22,7 @@ process.env.FFMPEG_PATH = MISSING_FFMPEG;
 const { assertFfmpeg } = await import('../server/clip.mjs');
 const { createRoomStore } = await import('../js/room.mjs');
 
-describe('ffmpeg 是硬依赖（ADR-0044）', () => {
+describe('ffmpeg 是硬依赖（ADR-0046）', () => {
   test('探不到 ffmpeg：抛错，且错误里说清「没有放整首那条降级」', () => {
     assert.throws(
       () => assertFfmpeg(),
@@ -50,7 +50,7 @@ describe('ffmpeg 是硬依赖（ADR-0044）', () => {
   });
 });
 
-describe('客户端不再上报副歌起点与歌长（ADR-0044）', () => {
+describe('客户端不再上报副歌起点与歌长（ADR-0046）', () => {
   const fakeDav = () => ({
     hasDefault: () => true,
     createSession: async () => ({ sid: 'sid-test' }),
@@ -87,7 +87,7 @@ describe('客户端不再上报副歌起点与歌长（ADR-0044）', () => {
 
     for (const action of ['chorus', 'duration']) {
       const res = await call(store, 'POST', `/api/room/${roomId}/${action}`, { at: 60, duration: 200 }, pid);
-      assert.equal(res.status, 404, `${action} 应该没了（ADR-0044）`);
+      assert.equal(res.status, 404, `${action} 应该没了（ADR-0046）`);
       assert.equal(res.body.error, '没有这个操作');
     }
 

@@ -62,7 +62,7 @@ export function probeRemoteDuration(ffprobePath, sess, rel, { timeoutMs = PROBE_
 // 这一首多长（秒）：{ sec, estimated }。
 //   info 缓存命中 ⇒ { sec, estimated: false }（精确值）；
 //   ffprobe 探到 ⇒ { sec, estimated: true }（估计值，差几秒是常事）；
-//   都没有 ⇒ { sec: 0, estimated: false }（「不知道」：服务端自己在后台继续等精确值，ADR-0044）。
+//   都没有 ⇒ { sec: 0, estimated: false }（「不知道」：服务端自己在后台继续等精确值，ADR-0046）。
 export async function songDurationFor(ffprobePath, sess, rel, deps = {}) {
   const cached = deps.cachedTotalFor ? deps.cachedTotalFor(rel) : cachedTotalFor(rel);
   if (cached > 0) return { sec: cached, estimated: false };

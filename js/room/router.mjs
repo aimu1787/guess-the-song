@@ -23,7 +23,7 @@ export function createRouter(ctx) {
   const readyActions = createReadyActions(ctx);
   const playActions = createPlayActions(ctx);
   // 20 条分发表：键 = 原 msg.action 字面值，逐字不变。
-  // ADR-0044：删掉了 `chorus`（副歌起点不再由客户端上报）与 `duration`（歌长不再由客户端上报，
+  // ADR-0046：删掉了 `chorus`（副歌起点不再由客户端上报）与 `duration`（歌长不再由客户端上报，
   // 服务端自己等精确值）⇒ 22 条变 20 条（不变量 8 同步改了，见 SPEC.md）。
   const ACTION_TABLE = {
     join: lobbyActions.join,

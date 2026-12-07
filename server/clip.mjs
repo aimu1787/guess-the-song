@@ -133,7 +133,7 @@ export function parseClipParams(url) {
 }
 
 // ffmpeg 在不在：**只在启动时探一次**（每请求 fork 一次 ffmpeg 会把首声拖垮）。
-// ffmpeg 是硬依赖（ADR-0044）：没有它，切片与 info 都做不出来 ⇒ 服务**起不来**，
+// ffmpeg 是硬依赖（ADR-0046）：没有它，切片与 info 都做不出来 ⇒ 服务**起不来**，
 // 而不是「起得来但放整首」。探不到就抛错，由 serve.mjs 接住并 exit 1 ——
 // 请求路径上从此没有「能不能切」这个分支（`server/SPEC.md` 的「ffmpeg 是硬依赖」一节）。
 export function assertFfmpeg() {
