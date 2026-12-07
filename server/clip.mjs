@@ -73,9 +73,10 @@ const PART_TTL_MS = 60 * 60 * 1000;   // .part 半成品能活多久（毫秒）
 if (CLIP_MAX_SEC < CHORUS_LEN) throw new Error(`CLIP_MAX_SEC(${CLIP_MAX_SEC}) < CHORUS_LEN(${CHORUS_LEN})`);
 
 // 配置读一次就够：readConfig() 每次调用都会打一行曲库日志，不能每个请求都调一次。
+// quiet=true：serve.mjs 启动时已经打过那行曲库日志了，这里再打一遍就变成两行。
 let cfgCache = null;
 function config() {
-  if (!cfgCache) cfgCache = readConfig();
+  if (!cfgCache) cfgCache = readConfig({ quiet: true });
   return cfgCache;
 }
 

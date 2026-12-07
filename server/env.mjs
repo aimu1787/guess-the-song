@@ -29,7 +29,11 @@ export function loadDotEnv(dir) {
 // 读运行配置：端口 / 主机 / DAV_INSECURE / 曲库环境变量 / 数据库路径 / 切片配置。
 // 必须在 loadDotEnv() 之后调用（.env 里可能就写着这些值）。
 // argv / env 可以注入，默认取进程自己的（测试时不用改全局）。
-export function readConfig({ argv = process.argv, env = process.env } = {}) {
+// readConfig({ argv, env, quiet })
+//   quiet=true ⇒ 不打那几行「曲库配没配上」的日志。
+//   给那些**自己也会读配置**的模块用（如 server/clip.mjs 的懒加载快照）：
+//   否则启动时那行曲库日志会打两遍（serve.mjs 先打一遍，clip.mjs 读配置时又一遍）。
+export function readConfig({ argv = process.argv, env = process.env, quiet = false } = {}) {
   const port = Number(argv[2] || env.PORT || 8765);
   // 默认只听本机：服务内存里存着 WebDAV 凭据，别随手暴露到局域网。
   // 容器里要对外映射端口，用 HOST=0.0.0.0。
@@ -49,11 +53,11 @@ export function readConfig({ argv = process.argv, env = process.env } = {}) {
   };
   const davEnvOn = !!davEnv.url;
   // 启动时把「曲库到底配没配上」说清楚：环境变量没进到这个进程时，页面当然还会要地址。
-  if (davEnvOn) {
+  if (!quiet && davEnvOn) {
     console.log(`曲库：用环境变量里的 ${davEnv.url}（用户 ${davEnv.user || '匿名'}，密码${davEnv.pass ? '已配' : '没配'}）`);
-  } else if (davEnv.user || davEnv.pass) {
+  } else if (!quiet && (davEnv.user || davEnv.pass)) {
     console.log('曲库：收到了 DAV_USER / DAV_PASS，但没收到 DAV_URL —— 建房时页面上还是得填地址（三样都要给齐）');
-  } else {
+  } else if (!quiet) {
     console.log('曲库：没配环境变量，建房时在页面上填地址和账号');
   }
   // 落盘（SQLite）：房间快照、副歌起点、歌曲稳定 id
