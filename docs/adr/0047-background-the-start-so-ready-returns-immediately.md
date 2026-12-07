@@ -42,4 +42,4 @@
 - **`startingUp` 进快照**（`js/room/snapshot.mjs`）：页面据此把「准备」按钮写成「马上开始…」并禁用，同时弹出「正在开局…」遮罩。
 - **`startGame()` 现在有两道锁**：`room.startLock`（开局中再来一发 ⇒ 「正在开局，等一下就好」）与 `room.startingUp`（进快照 ⇒ 前端看得见）。两者一起落，窗口结束才清。
 - **练习房建房**（`js/room/router.mjs` 的 `case 'create'`）与**拍卖页的 `start`** 仍**同步** await `startGame()` —— 那两条是「建房就开练」/「房主开局」，用户按的本来就是一颗「开始」按钮，错误得当场回；只有「大家都准备好了」这一发改成后台。
-- **测试**：`test/room-adr0045-background-start.test.mjs` 用慢 DAV（列库/读歌名各 150-200ms）守着四件事 —— ① `/ready` 先回来（<150ms，带 `starting: true`）；② 开局窗口里取消准备被 400 拒；③ 后台跑完：相位进 `starting`、`countdownUntil` 有值、`startingUp` 落、日志有「大家都准备好了，比赛开始」；④ 开局失败 ⇒ 房间留在大厅、错误进日志。
+- **测试**：`test/room-adr0047-background-start.test.mjs` 用慢 DAV（列库/读歌名各 150-200ms）守着四件事 —— ① `/ready` 先回来（<150ms，带 `starting: true`）；② 开局窗口里取消准备被 400 拒；③ 后台跑完：相位进 `starting`、`countdownUntil` 有值、`startingUp` 落、日志有「大家都准备好了，比赛开始」；④ 开局失败 ⇒ 房间留在大厅、错误进日志。

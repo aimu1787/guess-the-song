@@ -131,7 +131,7 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     els.btnReady.textContent = waitingVotes && !inNext
       ? '等其他人表态'
       : (s.startingUp ? '马上开始…' : (iAmReady ? '已准备 ✓' : '准备'));
-    // 正在开局（ADR-0045）：曲库在验、歌在抽 ⇒ 这不到一秒里取消准备会被服务端拒
+    // 正在开局（ADR-0047）：曲库在验、歌在抽 ⇒ 这不到一秒里取消准备会被服务端拒
     // ⇒ 按钮先按下去，别让人点了挨一句「正在开局」。
     els.btnReady.disabled = (waitingVotes && !inNext) || !!s.startingUp;
     setTip(els.btnReady, waitingVotes && !inNext

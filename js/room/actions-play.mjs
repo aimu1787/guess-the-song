@@ -152,7 +152,7 @@ async function ready(ctx, room, msg) {
       addLog(room, `都准备好了，但${balance.why}${tail}`);
       return { status: 200, body: { ok: true, waiting: balance.why, state: ctx.snapshot(room, pid) }, changed: true };
     }
-    // 【ADR-0045】跟大厅那一支一样：开局放后台跑，这发 /ready 立刻返回
+    // 【ADR-0047】跟大厅那一支一样：开局放后台跑，这发 /ready 立刻返回
     // （再验曲库 + 抽歌读歌名/歌长 ⇒ 两次网络往返，塞在同步路径里要将近一秒）。
     ctx.game.startGame(room, {}).then((r) => {
       if (r && r.ok) addLog(room, '大家都准备好了，比赛开始');
@@ -168,7 +168,7 @@ async function ready(ctx, room, msg) {
     // 大厅里：点一下算准备，再点一下取消；大家都准备好了就开始比赛。
     // 带 `ready: true/false` 就按它办（脚本/测试要幂等，别被 toggle 反着来）
     const want = typeof body?.ready === 'boolean' ? body.ready : !room.ready.has(pid);
-    // 开局正在后台跑（ADR-0045）⇒ 这不到一秒里不许取消准备：
+    // 开局正在后台跑（ADR-0047）⇒ 这不到一秒里不许取消准备：
     // 曲库在验、歌在抽，取消也拦不住 ⇒ 直接说清楚，别让人以为取消了。
     if (!want && room.startLock) {
       return { status: 400, body: { ok: false, error: '正在开局，等一下就好' }, changed: false };
@@ -198,7 +198,7 @@ async function ready(ctx, room, msg) {
       if (room.countdownUntil) {
         return { status: 200, body: { ok: true, state: ctx.snapshot(room, pid) }, changed: false };
       }
-      // 【ADR-0045】开局要两次网络（再验一遍曲库 + 抽歌读歌名/歌长）⇒ 塞在这发 /ready 的
+      // 【ADR-0047】开局要两次网络（再验一遍曲库 + 抽歌读歌名/歌长）⇒ 塞在这发 /ready 的
       // 同步路径里，点「准备」的人得干等（线上实测 715ms：扫 264 首曲库 ~200ms + 读歌 ~450ms）。
       // ⇒ 这发立刻返回，开局放后台跑：后台跑完自己落盘广播（相位变了 ⇒ 页面靠 SSE 切过去），
       // 开不了局也落盘（错误写进房间日志 + davState）。倒计时还是开局之后才开数，

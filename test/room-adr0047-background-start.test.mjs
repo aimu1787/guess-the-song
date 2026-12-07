@@ -1,4 +1,4 @@
-// ADR-0045：大厅里的「准备」不等开局
+// ADR-0047：大厅里的「准备」不等开局
 //   ① 大家都准备好了 ⇒ 这发 /ready **立刻返回**，开局（再验曲库 + 抽歌读歌名/歌长）放后台跑。
 //      为什么：开局要两次网络往返（生产实测 715ms：扫 264 首曲库 ~200ms + 读歌 ~450ms），
 //      塞在同步路径里 ⇒ 点「准备」的人干等将近一秒，手感像卡了。
@@ -76,7 +76,7 @@ async function lobbyReadyToStart(dav) {
   return { store, roomId, pidA, pidB, trigger, ms };
 }
 
-describe('ADR-0045：大厅「准备」不等开局', () => {
+describe('ADR-0047：大厅「准备」不等开局', () => {
   test('触发开局的那发 /ready 立刻返回（不等曲库与抽歌）', async () => {
     const dav = slowDav({ listMs: 200, titleMs: 200 });
     const { trigger, ms } = await lobbyReadyToStart(dav);

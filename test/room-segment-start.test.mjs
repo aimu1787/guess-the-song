@@ -54,7 +54,7 @@ const realNow = Date.now;
 let fakeNow = realNow();
 const advance = (ms) => { fakeNow += ms; };
 
-// ADR-0045：大厅里的「准备」不等开局（开局在后台跑）⇒ 等它跑完再往下走。
+// ADR-0047：大厅里的「准备」不等开局（开局在后台跑）⇒ 等它跑完再往下走。
 async function waitStarted(store, roomId) {
   for (let i = 0; i < 100; i += 1) {
     const room = store.rooms.get(roomId);
@@ -97,7 +97,7 @@ async function soloRoomStarting({ duration = 200, estimated = false } = {}) {
   // 第二个人点「准备」⇒ 人齐 ⇒ 开赛倒计时（这一首已经抽好，歌长也知道了）
   const ready = await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
   assert.equal(ready.status, 200, '准备应该成功');
-  // ADR-0045：开局在后台跑 ⇒ 等它跑完再往下走
+  // ADR-0047：开局在后台跑 ⇒ 等它跑完再往下走
   await waitStarted(store, roomId);
   return { store, roomId, pidA, pidB };
 }

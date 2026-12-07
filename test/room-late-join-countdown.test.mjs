@@ -66,7 +66,7 @@ async function soloRoomStarting() {
   // 第二个人点「准备」⇒ 人齐 ⇒ 开赛倒计时（这一首已经抽好，歌长也知道了）
   const ready = await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
   assert.equal(ready.status, 200, '准备应该成功');
-  // ADR-0045：开局在后台跑 ⇒ 等它跑完再往下走
+  // ADR-0047：开局在后台跑 ⇒ 等它跑完再往下走
   for (let i = 0; i < 100; i += 1) {
     const room0 = store.rooms.get(roomId);
     if (room0.phase !== 'lobby' && !room0.startingUp) break;
