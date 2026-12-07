@@ -1,9 +1,6 @@
 // 唱机播放器：取歌、播放片段、时间轴、起始时间/时长输入、副歌检测、系统媒体控制。
 // 单机模式（index.html）、单排模式（solo.html）、拍卖模式（bid.html）共用这一份。
 import { clamp, fmtTime, decadeOf, lsGet, lsSet, once } from './util.js';
-// 排查埋点：把「装进播放器 → 等元数据 → 定位 → 出声」这条链上的每一次等待摊成时间线。
-// 默认就打控制台（每行带 [trace] 前缀），想安静就 URL 带 ?trace=0。详见 js/trace.js。
-import { trace } from './trace.js';
 import { CHORUS_LEN, CHORUS_V, CLIP_MAX_SEC, chorusFromPcm } from './chorus-core.js';
 // 播放键的提示文字随状态走（播放 / 暂停 / 继续）⇒ 用提示模块那一份 setTip 改文案，
 // 不自己另写一套（js/tips.mjs 顶层零副作用，import 它不会多出任何副作用）。
@@ -13,20 +10,6 @@ import { setTip } from './tips.mjs';
 // 下面这行照旧把 CHORUS_LEN 转出去 —— 既有 import 面不许因为这次搬家失效。
 // 算法本体在 js/chorus-core.js 的 chorusFromPcm(pcm, rate)。
 export { CHORUS_LEN };
-
-// 埋点里用的短地址：片段 URL 很长，整条写进时间线会把别的行淹掉
-// ⇒ 只留「是 blob 还是 URL + 歌号 + 窗口」。
-function shortUrl(u) {
-  const s = String(u || '');
-  if (!s) return '';
-  if (s.length <= 90) return s;
-  const song = /[?&]song=([^&]+)/.exec(s);
-  const t = /[?&]t=([^&]+)/.exec(s);
-  const d = /[?&]d=([^&]+)/.exec(s);
-  const info = /[?&]info=1/.test(s);
-  const kind = s.startsWith('blob:') ? 'blob' : 'url';
-  return `${kind}${song ? ' song=' + song[1] : ''}${info ? ' info=1' : ''}${t ? ' t=' + t[1] : ''}${d ? ' d=' + d[1] : ''}`;
-}
 
 // 「一段最长多少秒」（CLIP_MAX_SEC）的**唯一真相在 js/chorus-core.js:20**（阶段 8 · S8-5b）：
 // 客户端这里直接 import，**不再自己抄一份 46**（服务端 server/clip.mjs:23 也 import 本文件的
@@ -474,12 +457,8 @@ export function createPlayer(opts) {
     const t = Math.max(0, Math.round(Number(abs) || 0));
     const d = Math.min(CLIP_MAX_SEC, Math.max(1, Math.round(Number(needSec) || 1)));
     const ready = once(audio, 'loadedmetadata').catch(() => {});
-    // 这一步是「出声前最后一次可能回源的地方」：元素直接指片段 URL，等它的元数据。
-    const t0 = Date.now();
-    trace('player.loadClipWindow 开始', { t, d, base: shortUrl(base) });
     try { audio.src = clipSrcFor(base, t, d); audio.load(); } catch { return false; }
     await Promise.race([ready, new Promise((r) => setTimeout(r, 10000))]);
-    trace('player.loadClipWindow 元数据就绪', { t, d, ms: Date.now() - t0, readyState: audio.readyState });
     if (audio.readyState < 1) return false;
     p.clip = { t, d };
     p.mediaBase = t;
@@ -503,8 +482,6 @@ export function createPlayer(opts) {
 
   async function setExternalSong(song, opts = {}) {
     if (!song) return null;
-    const traceT0 = Date.now();
-    trace('player.setExternalSong 开始', { src: shortUrl(song.src), clip: opts.clip || null, whole: !!opts.whole });
     // 倒计时里预取过整首（prefetchSong 塞进 wholeCache）就直接用这份字节，
     // 否则播放器会再按 Range 把它流式下载一遍 —— 一首歌两次回源就是这么来的。
     // 先把上一首停掉、再把它从上一首的 blob 上摘下来：loadWhole() 之后会撤销上一首的
@@ -573,8 +550,6 @@ export function createPlayer(opts) {
     let waitTimer = null;
     await Promise.race([readySafe, new Promise((r) => { waitTimer = setTimeout(r, 10000); })]);
     clearTimeout(waitTimer);
-    // 这一等就是「装进播放器」的耗时：慢的话声音就出不来（页面等它报「加载好」）。
-    trace('player.setExternalSong 元数据就绪', { ms: Date.now() - traceT0, err: mediaErr ? String(mediaErr) : null, readyState: audio.readyState });
     if (clip) {
       // 片段模式：audio.duration 只是这一段的长，不许写进 playable/total（`js/room-page/SPEC.md` 的「播放器接口」一节 P2）
       if (mediaErr) { p.loading = false; throw mediaErr; }    // 切不出来 → 交给调用方回落整首
@@ -1259,9 +1234,7 @@ export function createPlayer(opts) {
           }, 50);
         };
         if (gated) { watchEnd(); return; }
-        trace('player.play 请求出声', { at, len, mediaBase: p.mediaBase, mediaSpan: p.mediaSpan });
         audio.play().then(() => {
-          trace('player.play 真的开始播了', { at });
           watchEnd();
         }).catch(() => {
           setPlayIcon('idle');
@@ -1458,17 +1431,6 @@ export function createPlayer(opts) {
       if (p.tlSeekTarget !== null && Math.abs(songPos() - p.tlSeekTarget) < 1.5) p.tlSeekTarget = null;
     });
     audio.addEventListener('ended', () => { if (p.seg) finish(); });
-    // 排查埋点：元素侧的关键节点（谁在等、等到没有）。
-    // src 只留尾段（片段 URL 很长，整条会淹没时间线）。
-    for (const ev of ['loadedmetadata', 'canplay', 'playing', 'waiting', 'stalled', 'error']) {
-      audio.addEventListener(ev, () => {
-        trace(`player.audio ${ev}`, {
-          src: shortUrl(audio.getAttribute('src') || audio.src || ''),
-          readyState: audio.readyState,
-          currentTime: Number(audio.currentTime || 0).toFixed(2),
-        });
-      });
-    }
     audio.addEventListener('pause', () => setMediaPlaybackState('paused'));
     // 音频真的开始放了 ⇒ 锁屏上那个图标该显示「正在播放」
     //（副歌里从暂停恢复走的是 audio.play()，不靠这一行的话图标会一直停在「暂停」）
