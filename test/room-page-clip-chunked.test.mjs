@@ -273,10 +273,15 @@ describe('ADR-0044 · 副歌片段走分块那条路（页面运行时）', () =
     );
   });
 
-  test('服务端把整首代理过来 ⇒ 认成整首，不把整首当片段留在手里', async () => {
+  test('服务端把整首代理过来 ⇒ 那一段取不到：不把整首当片段留下，也不下整首（ADR-0046：没有整首可退）', async () => {
     const log = await runGuessPhase({ clipBytes: 1000000, wholeBytes: 1000000 });
     const keptClip = log.kept.find((k) => k.url.includes('d=46'));
     assert.equal(keptClip, undefined, '整首不该被当成片段留在手里（那会喂错位置）');
-    assert.ok(log.wholes.length >= 1, '整首该交给播放器（rememberWholeBytes）');
+    // 没有整首可退 ⇒ 不把整首交给播放器（ADR-0046：整首那条路已经删了）
+    assert.equal(log.wholes.length, 0, '不该把整首交给播放器（ADR-0046：没有整首可退）');
+    // 也不必把那一大块整个下下来：认出来太大就当场放弃（只下了第一块 48KB）
+    const chorusReqs = log.starts.filter((x) => x.url.includes('d=46'));
+    assert.equal(chorusReqs.length, 1, `认出来太大就该停（只发第一块），实际发了 ${chorusReqs.length} 块`);
+    assert.equal(chorusReqs[0].range, 'bytes=0-49151', '只该发第一块 48KB');
   });
 });
