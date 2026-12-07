@@ -54,14 +54,14 @@ export const TIPS = {
   davMissingSummary: { text: '没刮到封面的那些歌' },
   davMissingSave: { text: '把这份清单存成文件' },
   davCorrections: { text: '看谁报了哪些错，改过的歌不会再被重新刮削' },
-  btnCorrection: { text: '报错：这首歌的信息不对' },
+  btnCorrection: { text: '纠错' },
   cidSave: { text: '保存这个 Client ID' },
   btnTheme: { text: '主题：跟随系统' },
   appVer: { text: '版本号：点开看更新记录' },
   verGh: { text: '去 GitHub 仓库看看这个项目' },
 
   // —— 房间页（solo.html / bid.html）——
-  btnPractice: { text: '一个人开练：不限制歌曲数' },
+  btnPractice: { text: '一个人开练：不限歌曲数' },
   btnCreate: { text: '建房或加入指定的房间' },
   btnCopyLink: { text: '把这个房间的地址复制走' },
   btnThemeGate: { text: '主题：跟随系统' },
@@ -79,7 +79,7 @@ export const TIPS = {
   btnScoreToggle: { text: '收起分数榜', hotkey: 'room.toggleScore' },
   btnCancelReady: { text: '撤掉准备', hotkey: 'room.primary' },
   btnRematch: { text: '再来一局', hotkey: 'room.rematch' },
-  btnQuitGame: { text: '退出比赛', hotkey: 'room.quit' },
+  btnQuitGame: { text: '离开房间', hotkey: 'room.quit' },
   roomVer: { text: '版本号：点开看更新记录' },
 
   // —— 只有拍卖页（bid.html）有的 ——

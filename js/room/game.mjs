@@ -4,7 +4,8 @@
  * 选歌族经 ctx.songs 取（不许跨模块 import 形成环）；
  * 纯 helper 从 js/room/state.mjs import；本模块顶层零副作用、零模块级可变状态。
  */
-import { addLog, canStart, clampInt, isLastSong } from './state.mjs';
+import { addLog, canStart, clampInt, isLastSong, clearParts } from './state.mjs';
+import { openWindow } from './restart.mjs';
 import { BID_WINDOW_MS, COUNTDOWN_MS, SOLO_START_WAIT_MS } from '../room-protocol.mjs';
 
 export function createGame(ctx) {
@@ -16,6 +17,9 @@ export function createGame(ctx) {
     // 进门就同步落锁（第一个 await 之前），重入的直接返回；出错时 finally 里解锁。
     if (room.startLock) return { ok: false, error: '正在开局，等一下就好', changed: false };
     room.startLock = true;
+    // 「正在开局」这个窗口里不许取消准备（ADR-0047）：曲库在验、歌在抽，这时候取消拦不住。
+    // 这个标记进快照 ⇒ 页面把那颗「准备」按钮按下去（灰掉），也省得点了挨一句「正在开局」。
+    room.startingUp = true;
     try {
       const check = canStart(room);
       if (!check.ok) return { ok: false, error: check.why, changed: false };
@@ -32,7 +36,9 @@ export function createGame(ctx) {
       room.settled = false;
       room.solvedCount.clear();
       room.playerTimes.clear();   // 总用时也清零（ADR-0014）
+      room.leftScores.clear();    // 已离场的人留下的分也清零（他是上一局的人，ADR-0032）
       room.rematch.clear();
+      room.rematchDeadline = 0;   // 表态窗口关了（新的一局从头开始，ADR-0035）
       room.bids = { red: null, blue: null };
       room.bidBy = { red: '', blue: '' };
       room.lastBidder = null;
@@ -73,18 +79,20 @@ export function createGame(ctx) {
       return { ok: true, changed: true };
     } finally {
       room.startLock = false;   // 出错也要解锁：不然这个房间再也开不了赛
+      room.startingUp = false;  // 开局这段路走完了（或走砸了）⇒ 窗口关上
     }
   }
 
   // 副歌结束：清掉准备/加载标记，接着放下一首（歌用完了就进结算）
   async function advanceToNextSong(room, now) {
     // 副歌里已经把这个「下一首」取到本机的人：换过去以后就是「这一首加载好」，
-    // 不用再让他们报一遍（客户端按歌去重，同一个歌号不会报第二次）
+    // 不用再让他们报一遍（客户端按歌去重，同一个歌号不会报第二次）。
+    // 带过去的是**哪几块**（ADR-0039：四块都记）⇒ 换过去以后这一首的「谁走到哪一步」也接得上。
     const preparedRel = room.nextSongRel;
-    const carried = preparedRel ? new Set(room.nextLoaded) : new Set();
+    const carried = preparedRel ? new Map(room.nextLoadedParts) : new Map();
     room.ready.clear();
-    room.loaded.clear();
-    room.nextLoaded.clear();
+    clearParts(room, 'cur');
+    clearParts(room, 'next');
     room.awaitingLoad = false;
     room.awaitingLoadSince = 0;
     room.nextSongAt = 0;
@@ -92,7 +100,7 @@ export function createGame(ctx) {
     room.settled = false;
     if (isLastSong(room)) {
       room.phase = 'done';
-      addLog(room, '比赛结束');
+      openWindow(room, now);   // 开表态窗口：30 秒内选「再来一局」或「离开房间」（ADR-0035）
       return;
     }
     room.songIndex += 1;
@@ -132,14 +140,19 @@ export function createGame(ctx) {
     // pickSong() 里会清空 loaded，所以放在它后面。只有在「抽到的还是准备好的那一首」时才算数：
     // 准备好的那首太短被换掉了的话，别人根本没取过新的这首，这份「已加载」不能挂到它头上。
     if (picked && preparedRel && picked.rel === preparedRel) {
-      // 「下一首准备好了」这句话，在两种模式下意思**不一样**：
-      //   · 拍卖模式：客户端在上一首的副歌阶段真的把下一首的音频取到手了（整首或那一段）⇒ 换过去就是「加载好」。
-      //   · 单排模式：那时候客户端只拿到了这一首的**信息**（歌长、副歌起点）—— 真正要播的第一段
-      //     要等服务端把起点定好才取得到（ADR-0004：起点在倒计时里才定）。
-      //     所以单排不能拿这份「准备好了」当「加载好」：不然开播那一刻有人手里还没有那一段
-      //     ⇒ 他一个人迟到，而这一局的规矩是「所有人同一刻听同一段」（goal-and-requirements.md）。
-      //     单排的开播门等的是各端在倒计时里报上来的「加载好」（客户端真把第一段取到手才报）。
-      if (room.mode !== 'solo') for (const id of carried) room.loaded.add(id);
+      // 「下一首加载好了」＝**下一首第一段的字节已经在手里**（ADR-0036）。
+      // ⇒ 换过去以后就是「这一首加载好了」，两种模式都一样带过去：
+      //   · 拍卖模式：客户端在上一首的副歌阶段把下一首的音频取到手了（整首或那一段）。
+      //   · 单排模式：客户端在换歌倒计时里报上了歌长 ⇒ 服务端定了段起点 ⇒ 客户端取到了第一段
+      //     ⇒ 报「下一首加载好了」（ADR-0036 把这个说法的含义定死了）。
+      // 早先单排不带过去，是因为那时这句「准备好了」只意味着「拿到了这一首的**信息**」，
+      // 真正要播的第一段要等服务端把起点定好才取得到（ADR-0004）⇒ 开播那一刻有人手里还没有那一段
+      // ⇒ 他一个人迟到，而这一局的规矩是「所有人同一刻听同一段」（goal-and-requirements.md）。
+      // 现在这个前提没了：换歌那一刻服务端等的就是「下一首加载好了」
+      // （`onlineNextLoadedAll`）⇒ 带过去的人手里**确实有**那一段 ⇒ 不会有人迟到。
+      // 而且不带过去的话，开播门（`onlineLoadedAll`）还得等各端在换歌之后重新报一遍
+      // 「这一首加载好了」⇒ 整整晚一个来回（实测约 0.6 秒）⇒ 整首歌都迟开。
+      for (const [id, parts] of carried) room.loadedParts.set(id, new Set(parts));
     }
   }
 

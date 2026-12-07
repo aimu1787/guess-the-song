@@ -167,8 +167,8 @@
   body.online.guess .mid-info .title::after, body.online.guess .mid-info .artist::after{ content:""; position:absolute; left:0; right:0; top:35%; height:.6em; background:var(--skeleton); border-radius:4px; }
   body.online.guess .mid-info .artist::after{ right:45%; }
   body.online.guess .label img{ visibility:hidden; }
-  /* 封面藏起来的时候，中心只剩一个问号（中心那圈高光早就全局去掉了，这里不用再关） */
-  body.online.guess .label::before{ content:"?"; position:absolute; inset:0; display:flex; align-items:flex-start; justify-content:center; padding-top:11%; font-size:26px; color:rgba(255,255,255,.2); }
+  /* 封面藏起来的时候，唱片中心只剩一个音符图标（图标本体在 css/app.css 的公共规则里，房间页淡一点） */
+  body.online.guess .label::before{ opacity:.2; }
 
   .panel{ background:var(--field); border:1px solid var(--hair); border-radius:14px; padding:12px 14px; }
   .panel-t{ margin:0 0 9px; font-family:inherit; font-weight:600; font-size:14px; line-height:1.3; color:var(--ink); }
@@ -229,7 +229,6 @@
   .settle-actions button{ padding:10px 20px; border-radius:999px; border:1px solid var(--ring); background:var(--surface-row); color:var(--ink); font:inherit; font-weight:600; cursor:pointer; }
   .settle-actions button.primary{ background:linear-gradient(180deg,var(--accent-fill-hi),var(--accent-fill)); color:var(--on-accent); border-color:transparent; }
   .settle-actions button:disabled{ opacity:.5; cursor:default; }
-  .settle-note{ margin:12px 0 0; text-align:center; font-size:12.5px; opacity:.75; }
   /* 副歌的「进入下一首」居中放，下面那行「几/几人已进入」跟着居中 */
   .readyrow{ display:flex; flex-direction:column; align-items:center; justify-content:center; gap:10px; }
   .readyrow .rdystate{ text-align:center; }
@@ -271,6 +270,8 @@
   .gate-theme{ position:absolute; top:14px; right:14px }
   .gate-card h1{ margin:0 0 4px; font-size:22px; }
   .gate-card .muted{ margin:0 0 16px; color:var(--muted); font-size:13px; }
+  /* 建房页那行说明（#gateSub）：离下面的内容近一点 */
+  #gateSub{ margin:0 0 8px; }
   .gate-card input[type=text]{ width:100%; font-size:16px; padding:11px 13px; border-radius:11px; border:1px solid var(--hair); background:var(--field); color:var(--ink); }
   .side-pick{ display:flex; gap:10px; margin-top:14px; }
   .sidebtn{ flex:1; padding:13px; border-radius:13px; border:1px solid var(--ring); background:var(--field); color:var(--ink); cursor:pointer; font-family:inherit; font-weight:700; font-size:15px; line-height:1.2; }
@@ -325,24 +326,23 @@
   .lobby-actions input[type=number]{ width:84px; font-family:inherit; font-weight:600; font-size:14px; line-height:1; padding:9px 10px; border-radius:9px; border:1px solid var(--hair); background:var(--field); color:var(--ink); }
   .lobby-actions label{ font-size:13px; color:var(--muted); }
   .lobby-hint{ font-size:13px; color:var(--muted); margin:10px 0 0; }
-  .ready-line{ font-size:13px; color:var(--muted); margin:6px 0 0; }
+  /* 「已准备 N/M 人」那行字住在「准备」钮那一格里：就跟在钮的右边，
+     宽度按内容来（那个格子是 flex，spacing 由它的 gap 管）。 */
+  .ready-line{ font-size:13px; color:var(--muted); }
   .ready-line.on{ color:var(--accent); }
   .countveil{ position:fixed; inset:0; z-index:60; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:18px; background:var(--veil); backdrop-filter:blur(2px); }
   .countveil[hidden]{ display:none; }
-  /* 「正在加载中」这一层要半透明：底下还是上一首的副歌页面，不能挡住 */
-  /* 加载这层半透明、也不吃点击：它只是说明「还在取数据」，底下的猜歌条照样能点 */
-  /* 半透明，但一样挡住鼠标：加载中时底下的按钮看得见、点不到
-     （以前这里写了 pointer-events:none，点在「正在加载中」上会穿过去把后面的按钮按了） */
-  .countveil.loading{ background:var(--veil-soft); backdrop-filter:blur(3px); cursor:default; }
-  /* 例外：拍卖出价/认领阶段音频还没到时不挡鼠标 —— 那时候要能点「出价」，挡住了就是 10 秒白等 */
-  .countveil.loading.soft{ pointer-events:none; }
+  /* 这层只数倒计时（ADR-0037）：不再有「正在加载中」那一支，
+     也就没有半透明的加载态、没有 soft 例外 —— 遮罩一出现就是要开始比赛，它就该挡住。 */
   .countnum{ font-family:inherit; font-weight:800; font-size:96px; line-height:1; color:var(--accent); font-variant-numeric:tabular-nums; text-shadow:0 8px 40px var(--text-halo); }
+  /* 「正在开局…」那一层没有数字（ADR-0047）⇒ 空的那块别占位，标题才居中。 */
+  .countnum:empty{ display:none; }
   .countcap{ font-family:inherit; font-weight:500; font-size:14px; line-height:1.4; color:var(--muted); text-align:center; }
   .countcancel{ background:var(--surface); border:1px solid var(--ring-strong); color:var(--ink); padding:9px 18px; border-radius:10px; font-family:inherit; font-weight:500; font-size:13px; line-height:1; cursor:pointer; }
   .countcancel[hidden]{ display:none; }
   .countcancel:disabled{ opacity:.5; cursor:default; }
   .countcancel:hover{ background:var(--field); }
-  .dav-state{ font-size:13px; margin:8px 0 0; color:var(--muted); }
+  .dav-state{ font-size:13px; color:var(--muted); }
   .dav-state.ok{ color:var(--ok); }
   .dav-state.bad{ color:var(--warn); }
   .lobby-err{ color:var(--err); font-size:13px; margin:8px 0 0; min-height:18px; }
@@ -372,6 +372,11 @@
   .sb-list li.me .sb-name{ color:var(--accent); font-weight:600; }
   .sb-list .sb-name.red{ color:var(--team-red); }
   .sb-list .sb-name.blue{ color:var(--team-blue); }
+  /* 每一行前面挂一个在线标记（小圆点，跟大厅成员列表同一套口径）：绿 = 在线，灰 = 离线 */
+  .sb-list li .tagon{ width:7px; height:7px; border-radius:50%; background:var(--ok); flex:none; align-self:center; }
+  .sb-list li .tagon.off{ background:var(--muted); }
+  /* 已离场的人：名字后面挂一个小标签（分还在，人已经不在房间里了，ADR-0032） */
+  .sb-list .sb-tag{ flex:none; align-self:center; font-size:10px; line-height:1; padding:2px 5px; border-radius:5px; color:var(--muted); background:var(--field); border:1px solid var(--hair); }
 
   /* ---- 右下角悬浮：聊天 + 动态 ---- */
   .floatpanel{ position:fixed; right:16px; bottom:calc(48px + env(safe-area-inset-bottom)); z-index:40; width:min(330px,calc(100vw - 32px)); background:var(--glass); border:0; border-radius:14px; overflow:hidden; backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); }

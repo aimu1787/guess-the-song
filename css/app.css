@@ -494,9 +494,7 @@
   [data-theme-toggle][data-mode="auto"] svg.ic-auto,
   [data-theme-toggle][data-mode="light"] svg.ic-light,
   [data-theme-toggle][data-mode="dark"] svg.ic-dark{ display:block }
-  /* 主题钮用强调色点一下眼，让人知道这儿能切主题 */
-  .iconbtn.themebtn{ color:var(--accent); background:var(--accent-soft) }
-  .iconbtn.themebtn:hover{ color:var(--accent); background:var(--accent-soft-hi) }
+  /* 主题钮平时跟复制钮一样：中性灰、底下不留底色（悬停才亮一下） */
   /* 骨架屏：名字 / 歌手 / 专辑换成闪烁的灰条 */
   body.guess .title, body.guess .artist, body.guess .album{
     position:relative; color:transparent !important; user-select:none;
@@ -512,13 +510,14 @@
   body.guess .title::after{right:26%}
   body.guess .artist::after{width:42%; height:.82em}
   body.guess .album::after{width:27%; height:.72em}
-  /* 封面也藏起来，唱片中心只留一个问号（跟没有封面一样，不留高光） */
+  /* 封面也藏起来，唱片中心只留一个音符图标（跟没有封面一样，不留高光） */
   body.guess .label img{visibility:hidden}
   body.guess .label::after{display:none}
   body.guess .label::before{
-    content:"?"; position:absolute; inset:0; z-index:2;
-    display:flex; align-items:flex-start; justify-content:center; padding-top:11%;
-    font-size:26px; font-weight:700; color:rgba(255,255,255,.34);
+    content:""; position:absolute; inset:0; z-index:2;
+    /* 图标放大到唱片中心那么大，居中摆着（双音符，白描边；深浅由 opacity 调） */
+    background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18V5l12-2v13'/%3E%3Ccircle cx='6' cy='18' r='3'/%3E%3Ccircle cx='18' cy='16' r='3'/%3E%3C/svg%3E") center/42% no-repeat;
+    opacity:.34;
   }
 
   button, input, summary{touch-action:manipulation}

@@ -30,7 +30,15 @@ function mkRes() {
 
 async function call(store, method, path, body, pid = '') {
   const res = mkRes();
-  const req = { method, headers: pid ? { 'x-player-id': pid } : {} };
+  // 凭据（ADR-0030）：服务端只认凭据认人 ⇒ 从房里那个座位上取一张带上
+  const headers = {};
+  if (pid) {
+    headers['x-player-id'] = pid;
+    const roomId = (/\/api\/room\/([^/]+)/).exec(path)?.[1];
+    const seat = roomId && store.rooms.get(roomId)?.players.get(pid);
+    if (seat?.secret) headers['x-player-secret'] = seat.secret;
+  }
+  const req = { method, headers };
   await store.handle(req, res, new URL(`http://test${path}`), body);
   return res;
 }
@@ -58,6 +66,12 @@ async function soloRoomStarting() {
   // 第二个人点「准备」⇒ 人齐 ⇒ 开赛倒计时（这一首已经抽好，歌长也知道了）
   const ready = await call(store, 'POST', `/api/room/${roomId}/ready`, { ready: true }, pidB);
   assert.equal(ready.status, 200, '准备应该成功');
+  // ADR-0047：开局在后台跑 ⇒ 等它跑完再往下走
+  for (let i = 0; i < 100; i += 1) {
+    const room0 = store.rooms.get(roomId);
+    if (room0.phase !== 'lobby' && !room0.startingUp) break;
+    await new Promise((r) => setTimeout(r, 5));
+  }
   const room = store.rooms.get(roomId);
   const snap = () => store.snapshot(room, pidA);
   return { store, roomId, pidA, pidB, room, snap };

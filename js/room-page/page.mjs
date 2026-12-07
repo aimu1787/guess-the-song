@@ -14,6 +14,16 @@
 import { createNet } from './net.mjs';
 import { stampClockSkew, clockSkewOf } from './clock.mjs';
 
+// 「这一局已经重新开起来了」的相位：见到它们就说明房间不在结算里 ⇒「回大厅等」的标记该清掉。
+// **'chorus' 与 'done' 不在里面**：单人局的结算就是停在副歌上（phase='chorus' + settled=true），
+// 拍卖局的结算停在 'done' —— 那两段时间里标记要留着（玩家点了「再来一局」，正在大厅里等别人）。
+//
+// 为什么不能只认 phase='lobby'：服务端在**同一个请求**里「复位回大厅」+「立刻开播」
+//（js/room/actions-play.mjs 的 ready 分支：resetForNext 之后紧接着 startGame），
+// 客户端只会收到一份 phase='starting' 的快照 ⇒ 靠 'lobby' 清标记就永远清不掉
+// ⇒ 页面停在大厅、歌曲已经在放（ADR-0041）。
+const FRESH_ROUND_PHASES = new Set(['lobby', 'starting', 'bidding', 'claiming', 'guessing']);
+
 export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
   const h = hooks;
   let st = null;            // 最近一次房间快照
@@ -49,7 +59,7 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     // 结算里选了「再来一局」就直接回大厅等：房间还停在 done，等大家都表完态才真正重开。
     // 刷新页面也能接上（myVote 会从快照里带回来），不用再盯着结算页。
     const rmVote = (s.rematch && s.rematch.myVote) || '';
-    if (s.phase === 'lobby') backToLobby = false;
+    if (FRESH_ROUND_PHASES.has(s.phase)) backToLobby = false;
     else if (rmVote === 'again' && isBackToLobby(s)) backToLobby = true;
     const showLobby = s.phase === 'lobby' || backToLobby;
     els.lobby.hidden = !showLobby;
@@ -61,7 +71,7 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     // 相位换了就**立刻**把顶栏倒计时清掉（理由见 clearCountdownSlot）
     if (!deadlineOf(s)) clearCountdownSlot();
 
-    // 选了「退出比赛」的人：服务器把他移出房间了，回建房页
+    // 选了「离开房间」的人：服务器把他移出房间了，回建房页
     if (h.getMyRematchVote() === 'quit' && s.phase !== 'done' && !h.isInRoom(s)) {
       h.onQuitGone();
       return;
@@ -71,10 +81,15 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     h.renderScoreBoard(s);
     h.renderChat(s);
     h.playLogSfx(s);
+    // 播放在前、界面在后：播放器那边也会写「纠错」那颗按钮的显隐
+    //（js/player.js:533「没有曲库位置就藏起来」—— 房间页的歌没有曲库位置 ⇒ 它会藏）。
+    // 房间页自己的规则是「只在副歌阶段显示」（js/room-page/arena.mjs）⇒ 谁最后写谁说了算，
+    // 所以界面要放在播放器后面（ADR-0039：这两处规则原本互相盖，一首歌超时没人猜对时
+    // 状态冻结、再没有快照 ⇒ 按钮永远出不来）。
+    h.syncPlayback(s, prev);
     if (showLobby) h.renderLobby(s);
     else h.renderArena(s);
     h.renderSettle(s);
-    h.syncPlayback(s, prev);
     h.maybeReplayTogether(s);
   }
 
@@ -127,12 +142,17 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     refetchState: (s) => applyState(s),
     onGone: () => { location.href = h.homeHref; },
     hooks: {
-      setIdentity: (id, myPid) => h.setIdentity(id, myPid),
+      setIdentity: (id, myPid, secret) => h.setIdentity(id, myPid, secret),
       onEnterRoom: (id) => h.onEnterRoom(id),
       onEntered: (id) => h.onEntered(id),
       onRejoin: (r, room) => h.onRejoin(r, room),
       clearKeys: () => h.clearKeys(),
       clearIdentity: () => h.clearIdentity(),
+      // 凭据作废（ADR-0030）：服务端说「这个座位已经不是你的了」⇒ 页面决定去哪儿
+      onCredentialLost: () => { if (h.onCredentialLost) h.onCredentialLost(); },
+      // 服务端说「你被移出房间了」（ADR-0035）：同样是页面决定去哪儿 ——
+      // 少了这一条，被移出的人只丢了身份，还杵在结算页上不知道发生了什么。
+      onLeft: (reason) => { if (h.onLeft) h.onLeft(reason); },
       // 离开按钮的禁用/报错两页写法一模一样，就搁这儿
       onLeaveStart: () => { els.btnLeave.disabled = true; },
       onLeaveFail: (r) => { els.btnLeave.disabled = false; setStatus(r.error || '离开失败'); },
@@ -150,7 +170,7 @@ export function createRoomPage({ mode = 'solo', els, hooks } = {}) {
     api: (path, body, method) => net.api(path, body, method),
     connect: () => net.connect(),
     checkRoomGone: () => net.checkRoomGone(),
-    enterRoom: (id, myPid, state) => net.enterRoom(id, myPid, state),
+    enterRoom: (id, myPid, state, secret) => net.enterRoom(id, myPid, state, secret),
     leaveRoom: () => net.leaveRoom(),
     tryRejoin: (urlRoom) => net.tryRejoin(urlRoom),
     close: () => net.close(),

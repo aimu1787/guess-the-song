@@ -26,6 +26,7 @@
  */
 import { ssSet, SS_ROOM, SS_PID } from './storage.mjs';
 import { isHotkey } from '../hotkeys.mjs';
+import { MASK_HINT } from './toast.mjs';
 
 /**
  * 焦点是不是在这块面板里（玩家正在它的输入框里打字）。
@@ -55,11 +56,17 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
   const h = hooks;
   const v = view;
   let points = 0;
-  let quitting = false;   // 「退出比赛」已经在途：重复点直接忽略
+  let quitting = false;   // 「离开房间」已经在途：重复点直接忽略
   const on = (target, type, fn, opts) => {
     if (!target) return;
     target.addEventListener(type, fn, opts);
     points += 1;
+  };
+
+  // 把焦点放进聊天输入框：展开之后能直接打字、回车就发出去。
+  // 只在「主动展开」的时候做 —— 收起时不碰焦点（正在打的字不该被拽走）。
+  const focusChatInput = () => {
+    if (els.chatInGame && typeof els.chatInGame.focus === 'function') els.chatInGame.focus();
   };
 
   /* ================= 建房页 ================= */
@@ -136,10 +143,10 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     b.click();
   });
 
-  // 结算页：回车 / 空格 = 「再来一局」，Ctrl+Q = 「退出比赛」
+  // 结算页：回车 / 空格 = 「再来一局」，Ctrl+Q = 「离开房间」
   // （只在结算浮层真的盖上来时生效，别和猜歌输入框里的回车、大厅里的空格抢）
   on(document, 'keydown', (e) => {
-    // Ctrl+Q 在结算页是「退出比赛」；其它时候（大厅、副歌）就是顶栏那颗「离开房间」
+    // Ctrl+Q 在结算页是「离开房间」；其它时候（大厅、副歌）也是顶栏那颗「离开房间」
     if (isHotkey(e, 'room.quit')) {
       const t = e.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
@@ -217,8 +224,8 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
   // 倒计时里的「取消准备」（两页的差别在 view.onCancelReady 里）
   on(els.btnCancelReady, 'click', () => v.onCancelReady());
 
-  // 结算页的两个按钮：再来一局（留在原队伍）/ 退出比赛（离开房间）
-  // 表态先记在服务器上，等大家都选完才一起重开（比分清零、队伍保留、回到准备大厅）
+  // 结算页的两个按钮：再来一局（参加下一局）/ 离开房间（自己走）
+  // 「再来一局」＝本局玩家：回大厅再点一次「准备」就起跑（ADR-0035）
   on(els.btnRematch, 'click', async () => {
     if (!h.getRoomId()) return;
     h.setSettleStopped(true);
@@ -230,20 +237,20 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     page.setBackToLobby(true);
     els.settleVeil.hidden = true;
     page.refresh();
-    h.setStatus('已选择「再来一局」，回大厅等其他人');
+    h.setStatus('已选择「再来一局」，回大厅点「准备」就能参加下一局');
   });
   on(els.btnQuitGame, 'click', async () => {
     if (!h.getRoomId()) return;
-    if (quitting) return;      // 「退出比赛」已经在途：重复点直接忽略
+    if (quitting) return;      // 「离开房间」已经在途：重复点直接忽略
     // 确认框排在「置灰 + 停副歌」前面：用户点「取消」时副歌还在播、按钮还能再点（GTS-2）
-    if (!confirm('确定退出比赛吗？')) return;
+    if (!confirm('确定离开这个房间吗？')) return;
     quitting = true;
     els.btnQuitGame.disabled = true;
     h.setSettleStopped(true);
     const player = h.getPlayer();
     if (player) player.stopPlayback();     // 结算页点了表态：当前副歌立刻停
     const r = await h.api(`/api/room/${h.getRoomId()}/rematch`, { choice: 'quit' });
-    // 选「退出比赛」＝直接走人，不用等别人表态：服务端已经把我移出房间了
+    // 选「离开房间」＝直接走人，不用等别人表态：服务端已经把我移出房间了
     if (r.ok && r.left) {
       ssSet(SS_ROOM, null);
       ssSet(SS_PID, null);
@@ -264,7 +271,11 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
       els.lobbyErr.textContent = r.error || '操作失败';
       return;
     }
-    if (r.waiting) els.lobbyErr.textContent = `都准备好了，但${r.waiting}${v.waitingTail || ''}`;
+    // 结算窗口里服务端会回一句「等本局的人都准备好」——那句话不再单独显示：
+    //   上面那行「已准备 N/M 人」已经说清楚了，再写一遍是噪音（GTS-9 追加）
+    if (r.waiting && !(r.state && r.state.phase !== 'lobby')) {
+      els.lobbyErr.textContent = `都准备好了，但${r.waiting}${v.waitingTail || ''}`;
+    }
   });
 
   // 一局几首歌（拍卖页建房时设定；改完立刻夹回 1..50）
@@ -296,6 +307,9 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     } else {
       input.value = '';
       els.lobbyErr.textContent = '';
+      // 服务端把这句话脱敏了（命中歌名）⇒ 给写的人自己弹一句提示（ADR-0026）
+      // 聊天框里所有人看到的都是同一份脱敏版，包括写的人自己
+      if (r.masked) h.showToast(MASK_HINT, 'warn');
     }
   });
 
@@ -305,7 +319,13 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
   on(els.btnScoreOpen, 'click', () => h.showScoreBoard(true));
   on(els.btnScoreToggle, 'click', () => h.showScoreBoard(false));
 
-  on(els.btnFloatToggle, 'click', () => h.showFloatPanel(els.floatPanel.hidden));
+  // 「收起」那颗钮：面板开着时点它就收起来；万一收着时点（面板被别的路子收走了），
+  // 那就是重新展开 —— 展开就顺手把焦点放进输入框。
+  on(els.btnFloatToggle, 'click', () => {
+    const open = !!els.floatPanel.hidden;   // 现在收着就打开
+    h.showFloatPanel(open);
+    if (open) focusChatInput();
+  });
 
   // 窄屏收起：只在**宽度真的从宽屏掉进窄屏**（跨过 900px）时才收两块。
   // 安卓上点输入框会弹软键盘 ⇒ 浏览器发一次 resize（视口高度变了，宽度一般没变）；
@@ -322,7 +342,12 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     if (!els.floatPanel.hidden && !focusInside(els.floatPanel)) h.showFloatPanel(false);
     if (h.isScoreOpen() && !focusInside(els.scoreBoard)) h.showScoreBoard(false);
   });
-  on(els.btnFloatOpen, 'click', () => h.showFloatPanel(true));
+  // 点那颗「聊天」圆钮展开聊天框 ⇒ 焦点直接放进输入框：点开就是为了说句话，
+  // 能马上打字、回车就发出去（跟 Alt+T 展开时一个样）。
+  on(els.btnFloatOpen, 'click', () => {
+    h.showFloatPanel(true);
+    focusChatInput();
+  });
 
   // Alt+T / Alt+S：展开 / 收起聊天框与分数榜（GTS-15）。
   // 键位查 js/hotkeys.mjs 那张表（跟按钮提示上的徽章是同一份，ADR-0020）。
@@ -347,10 +372,7 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
       const open = !!(els.floatPanel && els.floatPanel.hidden);   // 现在收着就打开
       h.showFloatPanel(open);
       // 打开时把焦点放进聊天输入框：可以直接打字、回车就发出去。
-      // （点那颗圆钮打开时不聚焦 —— 那是「看一眼」，不是「我要说话」）
-      if (open && els.chatInGame && typeof els.chatInGame.focus === 'function') {
-        els.chatInGame.focus();
-      }
+      if (open) focusChatInput();
       return;
     }
     // 分数榜不在就没有可开合的东西（大厅里不显示、练习模式不计分）

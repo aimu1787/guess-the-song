@@ -20,17 +20,26 @@ export function createLobbyActions(ctx) {
   return { join, leave, side, rename, start, check, bid, duration, durationSolo };
 }
 
-// 加入房间：名字 / 队伍 / pid 都由客户端带上来（建房流程之外的加入）。
+// 加入房间：名字 / 队伍 / 玩家身份 / pid / 凭据 都由客户端带上来。
+// 四道关都在服务端（ADR-0028 / ADR-0029 / ADR-0030）：
+//   ① 带凭据来的 ⇒ 凭据对得上就是那个座位（对不上 ⇒ 401）
+//   ② 这个浏览器在这个房间里已经有座位了（在线 ⇒ 是另一个标签页；离线 ⇒ 接管这个座位）
+//   ③ 练习房只容一个人（ADR-0015）
+//   ④ 名字不能重
+// 客户端不预检房间名单（它压根不知道房里都有谁）⇒ 拒的时候服务端给什么文案，页面就显示什么。
 async function join(ctx, room, msg) {
-  const { pid, body } = msg;
-  // 练习模式只容一个人（ADR-0015）：别人拿链接进来就拒，他留在建房页。
-  // 自己刷新页面回来走的是 rejoin（不是这个 action），不受这条限制。
-  if (room.practice && room.players.size > 0) {
-    return { status: 400, body: { ok: false, error: '这是练习房，已经有人在练了' }, changed: false };
-  }
-  const p = ctx.flow.join(room, { name: body?.name, side: body?.side, pid: body?.pid });
+  const { body } = msg;
+  const r = ctx.flow.join(room, {
+    name: body?.name,
+    side: body?.side,
+    pid: body?.pid,
+    clientId: body?.clientId,
+    secret: body?.secret,   // 回房时带上来（凭据在 body 里：进房前客户端还没「在房里」）
+  });
+  if (!r.ok) return { status: r.status || 400, body: { ok: false, error: r.error }, changed: false };
+  const p = r.player;
   // 3c-4：原来这里会落盘 → 收敛后由 router 统一落盘
-  return { status: 200, body: { ok: true, roomId: room.id, pid: p.id, state: ctx.snapshot(room, pid) }, changed: true };
+  return { status: 200, body: { ok: true, roomId: room.id, pid: p.id, secret: p.secret, state: ctx.snapshot(room, p.id) }, changed: true };
 }
 
 // 离开房间（人走光了房间就没了，域函数内部自己会落盘）。
@@ -124,18 +133,28 @@ async function duration(ctx, room, msg) {
   // 倒计时里预取下一首时顺手量到的长度：记在下一首头上，换歌时直接用
   if (body?.song && room.nextSongId && body.song === room.nextSongId) {
     // 3c-4：changed = 这一支原来有没有落盘（原来 save + broadcast = 推两次，现在 router 落盘一次）
-    if (d > 0 && d !== room.nextSongDuration) {
-      room.nextSongDuration = d;
+    if (d > 0) {
+      // **歌长没变也要往下走**（ADR-0036）：服务端后台读那一首的元数据时可能已经把
+      // `nextSongDuration` 设成了同一个数（`songs.mjs` 的 planNextSongSegments），
+      // 而那次读只拿到**估的**时长 ⇒ 起点没定（估的不敢用来定起点，ADR-0010）。
+      // 早先那版在这里 `d !== room.nextSongDuration` 就整段跳过 ⇒ 客户端这次精确歌长白报 ⇒
+      // 起点一直是 0 ⇒ 客户端在倒计时里取不到下一首的第一段 ⇒ 换歌那一刻才现取 ⇒ 整首歌晚开。
+      const changedDur = d !== room.nextSongDuration;
+      if (changedDur) room.nextSongDuration = d;
       // 下一首有多长知道了 ⇒ **它的段起点现在就能定**（ADR-0011）：
       // 服务端是唯一定义起点的人（ADR-0001），客户端在副歌里就能按这个起点把下一首的片段取回来，
       // 换歌那一刻直接出声（不用现取：现取在弱网下要 1~3 秒，开播那一刻是空的）。
-      // 两段都定：第一段（换歌就播）和第二段（开播 20 秒后换段）。
+      // 三段都定：第一段（换歌就播）、第二段（开播 20 秒后换段）、第三段（再换一段）
+      //（ADR-0039：客户端要把三段都提前取回来 ⇒ 三个起点一次发下去）
       // **已经定过就不改**：客户端可能已经按那个起点把字节取回来了 ⇒ 改了那份字节就白下了。
+      let changedStart = false;
       if (!(room.nextSongStartAt > 0)) {
         room.nextSongStartAt = randomStartSec(d);
         room.nextSongNextStartAt = randomStartSec(d);
+        room.nextSongThirdStartAt = randomStartSec(d);
+        changedStart = true;
       }
-      return { status: 200, body: { ok: true, duration: d }, changed: true };
+      return { status: 200, body: { ok: true, duration: d }, changed: changedDur || changedStart };
     }
     return { status: 200, body: { ok: true, duration: d }, changed: false };
   }

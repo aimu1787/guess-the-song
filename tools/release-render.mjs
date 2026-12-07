@@ -7,7 +7,7 @@
  * 顶层零副作用：只导出函数。
  */
 
-import { REPO_URL, issueUrl, sortedReleases } from '../js/changelog.mjs';
+import { issueUrl, sortedReleases } from '../js/changelog.mjs';
 
 /* 一条记录：文字后面挂 issue 号（GitHub issue 号，没有就不挂）。 */
 function itemLine(item) {
@@ -73,13 +73,13 @@ export function renderChangelog(releases) {
  *
  * 版式参考常见的 release 写法：一句话概述 → 重点更新（分小节）→ 改进与修复 →
  * 怎么跑起来 → 贡献者。没有的整节不出现。
+ *
+ * **正文直接从概述开始**：不写版本号抬头（`# v0.1.0`），也不写日期行
+ * （`2026-12-05 · 歌er特熟`）—— GitHub release 页面自己就显示版本号与发布日期，
+ * 正文里再写一遍是重复；本地留档靠文件名（`docs/releases/v0.1.0.md`）带着版本号。
  */
-export function renderReleaseNotes(rel, { repoUrl = REPO_URL } = {}) {
+export function renderReleaseNotes(rel) {
   const out = [];
-  out.push(`# v${rel.version}`);
-  out.push('');
-  out.push(`${rel.date} · [歌er特熟](${repoUrl})`);
-  out.push('');
   if (rel.summary) {
     out.push(rel.summary);
     out.push('');

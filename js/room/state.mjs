@@ -16,6 +16,27 @@ export const clampInt = (v, lo, hi, dflt) => {
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : dflt;
 };
 
+// 玩家名的比较口径（ADR-0029）：trim → NFKC（全角折成半角）→ 忽略大小写。
+// **显示**时保留玩家写的原样，只有「这两个名字算不算同一个」这件事按这个口径比 ——
+// 否则「ＬＯＶＥ」和「love」、「小明」和「小明 」能同时挤进一个房间。
+export function nameKey(s) {
+  return String(s || '').trim().normalize('NFKC').toLowerCase();
+}
+
+// 会话凭据（ADR-0030）：座位发一张通行证，客户端每个请求都带上它。
+// 服务端只认它认人，不再信客户端自报的 pid（pid 谁都能抄）。
+export function newSecret() {
+  return randomBytes(16).toString('hex');
+}
+
+// 按凭据找座位：座位的 secret 对得上就是它（找不到就是没有这个座位）
+export function seatOfSecret(room, secret) {
+  const s = String(secret || '').trim();
+  if (!s) return null;
+  for (const p of room.players.values()) if (p.secret === s) return p;
+  return null;
+}
+
 // 队伍/队员
 export function sideOf(room, id) { return room.sides[id]; }
 export function sizeOf(room, id) { return room.sides[id].members.length; }
@@ -39,7 +60,23 @@ export function standingsOf(room) {
       side: p.side,
       points: room.playerScores.get(pid) || 0,
       correct: room.solvedCount.get(pid) || 0,
-      timeMs: room.playerTimes.get(pid) || 0    // 总用时（同分时排先后用）
+      timeMs: room.playerTimes.get(pid) || 0,   // 总用时（同分时排先后用）
+      online: !!p.online,          // 在线标记（跟大厅一个口径）
+      left: false                   // 还在房里
+    });
+  }
+  // 已经离场的人（ADR-0032）：分没丢，榜上留着，标「已离场」。
+  // 他们的 id 是空串 ⇒ 客户端不会把哪一行当成「我」（人已经不在房里了）。
+  for (const r of room.leftScores.values()) {
+    list.push({
+      id: '',
+      name: r.name,
+      side: r.side,
+      points: r.points || 0,
+      correct: r.correct || 0,
+      timeMs: r.timeMs || 0,
+      online: false,
+      left: true
     });
   }
   list.sort((a, b) => (b.points - a.points) || (a.timeMs - b.timeMs) || (b.correct - a.correct) || a.name.localeCompare(b.name, 'zh'));
@@ -47,7 +84,7 @@ export function standingsOf(room) {
   return list;
 }
 
-// 结算页的「再来一局 / 退出比赛」表态：谁点了什么、还差几个人
+// 结算页的「再来一局 / 离开房间」表态：谁点了什么、还差几个人
 export function rematchOf(room, pid) {
   const votes = {};
   let again = 0, quit = 0;
@@ -93,7 +130,7 @@ export function songReadyAll(room) {
   const online = [...room.players.values()].filter((p) => p.online);
   if (!online.length) return false;
   // 欠这一首的账的人 = 在这一首里的人
-  const inSong = online.filter((p) => room.loaded.has(p.id));
+  const inSong = online.filter((p) => hasPart(room, 'cur', p.id, 'seg1'));
   // 没人欠这一首的账（房里的人都是中途进来的）⇒ 不用等，直接换歌
   if (!inSong.length) return true;
   return inSong.every((p) => room.ready.has(p.id));
@@ -103,7 +140,7 @@ export function songReadyAll(room) {
 export function onlineLoadedAll(room) {
   const online = [...room.players.values()].filter((p) => p.online);
   if (!online.length) return false;
-  return online.every((p) => room.loaded.has(p.id));
+  return online.every((p) => hasPart(room, 'cur', p.id, 'seg1'));
 }
 
 // 这一轮「该等的人」：**开播那一刻在房里、在线的人**（ADR-0018）。
@@ -123,15 +160,86 @@ export function roundWaiters(room) {
 export function onlineNextLoadedAll(room) {
   const online = [...room.players.values()].filter((p) => p.online);
   if (!online.length) return false;
-  return online.every((p) => room.nextLoaded.has(p.id));
+  return online.every((p) => hasPart(room, 'next', p.id, 'seg1'));
 }
 
 // 还没加载完的人（写进提示里）
 export function loadingNames(room) {
   return [...room.players.values()]
-    .filter((p) => p.online && !room.loaded.has(p.id))
+    .filter((p) => p.online && !hasPart(room, 'cur', p.id, 'seg1'))
     .map((p) => p.name)
     .join('、');
+}
+
+/* ================= 「哪一块加载好了」（ADR-0039） =================
+   房间里记的是**每个人哪些块到手了**（seg1 / seg2 / seg3 / chorus），
+   不是「谁加载好了」—— 四块都记：客户端流水线每取完一块就报一声（ADR-0039），
+   服务端把它记下来 ⇒ 房间随时说得清「每个人走到哪一步了」。
+   但**门只认第 1 段**（换歌那一刻要播的就是它；第 2 段 20 秒后、第 3 段 40 秒后、
+   副歌片段 45 秒后才用得上 ⇒ 等它们等于白等）。
+   role：'cur' = 当前这一首，'next' = 下一首（副歌里预取的那一首）。 */
+export function partsOf(room, role) {
+  return role === 'next' ? room.nextLoadedParts : room.loadedParts;
+}
+
+// 这个人这块到手了没有
+export function hasPart(room, role, pid, part = 'seg1') {
+  const s = partsOf(room, role).get(pid);
+  return !!(s && s.has(part));
+}
+
+// 记一笔「这块到手了」；返回 true = 房间的样子变了（要落盘、要广播）
+export function markPart(room, role, pid, part) {
+  const m = partsOf(room, role);
+  let s = m.get(pid);
+  if (!s) { s = new Set(); m.set(pid, s); }
+  if (s.has(part)) return false;
+  s.add(part);
+  return true;
+}
+
+export function clearParts(room, role) {
+  partsOf(room, role).clear();
+}
+
+// 这个人走了 ⇒ 他的「哪一块好了」全清（留着会卡住下一首）
+export function dropParts(room, pid) {
+  room.loadedParts.delete(pid);
+  room.nextLoadedParts.delete(pid);
+}
+
+// 报过第 1 段的人（这一首里的人 / 门等的那批人）
+export function seg1Ids(room, role) {
+  const out = new Set();
+  for (const [pid, parts] of partsOf(room, role)) if (parts.has('seg1')) out.add(pid);
+  return out;
+}
+
+export function seg1Count(room, role) {
+  let n = 0;
+  for (const parts of partsOf(room, role).values()) if (parts.has('seg1')) n += 1;
+  return n;
+}
+
+// 给快照看的一眼版：{ pid: ['seg1', 'seg2'] }
+export function partsView(room, role) {
+  // 按流水线的顺序排（seg1 → seg2 → seg3 → chorus），不按字母序 —— 人看的是进度。
+  const ORDER = ['seg1', 'seg2', 'seg3', 'chorus'];
+  const out = {};
+  for (const [pid, parts] of partsOf(room, role)) {
+    out[pid] = ORDER.filter((p) => parts.has(p));
+  }
+  return out;
+}
+
+/* 歌名能不能公开：副歌之后公开，调试房一直公开。
+ *
+ * 这把尺只有一把：快照（歌名能不能下发，js/room/snapshot.mjs）与脱敏
+ * （说出去的话要不要遮，js/room/mask.mjs）都用它（ADR-0026）。
+ * 各写一份必然漂移 —— 快照放宽了、脱敏没跟上，就等于漏。
+ */
+export function isRevealed(room) {
+  return room.phase === 'chorus' || room.phase === 'done' || !!room.debug;
 }
 
 export function addLog(room, text, cls, by, quiet) {
@@ -225,6 +333,7 @@ export function makeRoom(opts = {}) {
     id,
     createdAt: Date.now(),
     ownerId: '',            // 房主的 pid（建房的人）——歌曲数、每首播放时长只有他能定
+    emptySince: 0,          // 房间从什么时候起空着的（0 = 还有人）；空够 12 小时就删掉（ADR-0031）
     mode,                  // bid（拍卖）| solo（单排）
     tempo,                 // 猜歌时长档位：short | mid | long —— 建房时定死
     practice,               // 练习模式标记（ADR-0023）：一个人、不计分不结算、没有首数上限
@@ -249,9 +358,15 @@ export function makeRoom(opts = {}) {
     playerScores: new Map(),  // pid → 个人得分（结算排名用）
     solvedCount: new Map(),   // pid → 猜对了几次
     playerTimes: new Map(),   // pid → 答对那几回的用时之和（毫秒）—— 同分时排先后（ADR-0014）
+    // 已经离场的人留下的分（ADR-0032）：键 = 玩家身份（clientId），值 = {name, side, points, correct, timeMs}。
+    // 座位没了分不能跟着没 —— 挪到这里，他再进同一个房间就把分拿回去；
+    // 榜上他还在，标「已离场」（新一局开始时一起清掉，见 actions-play.mjs / game.mjs）。
+    leftScores: new Map(),
     soloCorrect: [],          // 单排模式：这一首已经答对的人（每人一份：得了多少分、用了几秒）
     nowPoints: 0,             // 「现在猜对得几分」—— 单排猜歌阶段，随用时往下掉（ADR-0014）
     rematch: new Map(),       // pid → 'again' | 'quit'（结算页的表态）
+    rematchDeadline: 0,       // 表态窗口什么时候到点（服务端时钟的绝对毫秒；0 = 窗口没开）
+                               // 窗口开着 = 结算页正在收表态（ADR-0035）
     songIndex: 0,            // 第几首（0 起）
     songId: null,            // 不透明的歌曲 id（客户端拿它换音频，别把文件名泄出去）
     songKey: '',            // 同一首歌稳定的缓存键（不泄露文件名）
@@ -278,7 +393,7 @@ export function makeRoom(opts = {}) {
     //   0 = 还没定（下一首的歌长还不知道：客户端还没问，或问了没问出来）。
     nextSongStartAt: 0,
     nextSongNextStartAt: 0,  // 下一首的第二段起点（同样 0 = 还没定）
-    nextLoaded: new Set(),   // 副歌里已经把下一首的音频取到本机的人
+    nextLoadedParts: new Map(),   // 副歌里已经把下一首的音频取到本机的人（按块记，ADR-0039）
     awaitingLoad: false,     // 换下一首的 3 秒数完了，但还有人的音频没取完：先停在副歌等他们
     awaitingLoadSince: 0,    // 从什么时候开始等的（等太久就先换过去）
     settleAt: 0,             // 单排最后一首猜完了：3 秒后弹结算（页面还留在副歌，副歌接着循环）
@@ -309,7 +424,7 @@ export function makeRoom(opts = {}) {
     replay: null,            // 最近一次重播：{seq, at, start, len}
     giveUps: new Set(),       // 这一轮点了「放弃」的人（单排过半就收工、拍卖本队过半就把猜歌权交出去）
     ready: new Set(),
-    loaded: new Set(),        // 已经把这个房间当前这首歌加载好的玩家（都加载完才许进下一首）
+    loadedParts: new Map(),    // 已经把这个房间当前这首歌加载好的玩家（按块记，ADR-0039）
     // 这一轮该等的人（pid 集合）：开播那一刻在房里、在线的人（ADR-0018）。
     // 房间在等的就是他们的音频；中途加入的人不在其中（他不欠这一首的账）。
     roundWaitIds: new Set(),

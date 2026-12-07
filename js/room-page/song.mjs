@@ -18,8 +18,10 @@
  *
  * 播放器（player）在页面末尾才赋值，所以一律经 hooks.getPlayer() 现取现用；
  * 这一份的播放态（songKey / clearedSongId / preloadPendingId / audioReadyFor /
- * nextAudioReadyFor / prefetchedSongId / lastNextLoadTry / reportedLoadedFor）
+ * prefetchedSongId / lastNextLoadTry / reportedLoadedFor）
  * 都是闭包里的实例变量，绝不落成模块级 let（阶段 1 踩过模块级游标跨文档串状态的坑）。
+ * （这三个「加载」游标只在本模块里用：从 ADR-0038 起它们不再对外暴露 —— 加载遮罩没了，
+ *   没人需要从外面问「这一首装好了吗」。）
  *
  * 顶层不碰 document / window / localStorage：
  * `node -e "import('./js/room-page/song.mjs')"` 只加载代码，不动页面。
@@ -33,6 +35,10 @@ import { clockSkewOf } from './clock.mjs';
 import { chorusWindow, CLIP_BYTES_PER_SEC, CLIP_MAX_BYTES } from '../chorus-core.js';
 // 封面地址：揭底那一刻与副歌装歌那一刻都要写，两处地址必须逐字相同（见 cover-url.mjs）
 import { coverUrl } from './cover-url.mjs';
+// 片段字节怎么取：一次取完整段，还是分块顺序取（ADR-0044 —— 副歌片段那 750KB
+// 一次下手会把同一拍里的小请求压在它后面；分块取之后就没这个问题了）。
+// 理由与实测见 js/room-page/clip-fetch.mjs 的文件头。
+import { fetchClipBytes } from './clip-fetch.mjs';
 
 // 问服务端「这一首能不能切片」（?info=1）的上界，毫秒。**唯一权威处是
 // `js/room-page/SPEC.md` 的 `CLIP_INFO_TIMEOUT_MS` 声明**（那里写清了取这个值的理由与代价）；
@@ -71,12 +77,17 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   let clearedSongId = '';      // 已经在倒计时里清过画面的那首歌（别每次快照都清一遍）
   let preloadPendingId = '';   // 正在装哪一首（装好就清空）
   let audioReadyFor = '';      // 本机这一首真的能出声了
-  let nextAudioReadyFor = '';  // 下一首的字节已经在本机
   let prefetchedSongId = '';   // 正在预取哪一首（取完就清空）
+  let nextPrepTried = '';      // 「下一首的问信息 + 整首降级」那一趟跑过的歌号
+  let nextPrepAt = 0;          // 上一次跑的时刻（退避 2 秒再跑）
   let lastNextLoadTry = 0;     // 上一次试着取下一首的时刻（失败以后隔两秒再试）
   let reportedDuration = 0;    // 报出去的歌长
   let reportedDurationFor = ''; // 报的是哪一首（同一首不重复报）
-  let reportedChorusFor = '';  // 已经报过副歌起点的歌（同一首不重复报）
+  // 上一次挂上去的封面地址：变了 = 封面**刚挂上**（刚换歌）
+  let lastCoverUrl = '';
+  // 封面刚挂上时，「下一首的准备」晚一个宏任务再发（见 prepNextSong 的注释）
+  let coverPrepPending = false;
+  let coverPrepTimer = null;
   const reportedLoadedFor = new Set();   // 已经报过「加载好」的键（每首歌一次）
   // —— 猜歌阶段的「下一段预取」（ADR-0001 / ADR-0002）——
   // 键 = 歌号 + 这一段的窗口（起点秒 + 时长秒）：同一个键 = 同一段字节。
@@ -101,6 +112,15 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 它同时是「这一首本局按 unknown 处理」的**唯一**记录（`clipUnknownFor` 读它）。
   const clipUnknown = new Map();
   const clipFallback = new Set(); // 这一首已经回落整首了（这一段切不出来过）：不再试片段
+  // 服务端**不认**的歌号（404）：那个号被退回曲库了、或房间已经不在。
+  // 整首也是同一个号 ⇒ 回落整首必然也 404 ⇒ 认出来就别再追它（ADR-0041）。
+  const clipGone = new Set();
+  // 服务端**切不出来**的歌号（502，`server/clip.mjs` 的 cutClip）：那个文件自己没音频帧 /
+  // DAV 上读不到 ⇒ 同一首的每一段都会是 502（ADR-0048）。
+  // 认出来之后：其余的段一律不发请求（预取照样记 failed，流水线照样往下走）——
+  // 不然 3 块 × 3 次重试 = 白等 20 秒网络，还把换歌门拖到 8 秒超时。
+  // 注意和 clipGone 分开：502 不意味着「歌号不认了」（那个号还是有效的，整首回落那条路留着）。
+  const clipDead = new Set();
   // 服务端**能不能切片**：这是**服务端进程级**的能力，不是某一首歌的事
   // （`server/clip.mjs` 的 `usable()` 只探一次 ffmpeg；探不到就一直探不到）。
   // 问任何一首的 ?info=1 都能学到 ⇒ 学到一次就一直用（换歌不用再问）。
@@ -111,9 +131,19 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 就不是这个顺序了）；② 降级服务器（切不了，任何片段地址都代理整首）：两条路同时打过去
   // ⇒ 整首被下两遍。
   let currentFetch = Promise.resolve();
-  // 「下一段预取」的在途 Promise（ADR-0011）：下一首的片段要排在这一首自己的下一段之后
-  // ⇒ 得记住它才能串起来。
-  let lastNextSegmentP = Promise.resolve();
+  // 每首歌一条串行链（ADR-0039）：同一首歌的四块按「第 1 段 → 第 2 段 → 第 3 段 → 副歌」取，
+  // **别的歌不参与排队**。
+  //
+  // 为什么不是一条全局链（ADR-0011 那句「下一首排在这一首的下一段之后」已被 ADR-0039 取代）：
+  // 一条全局链会把下一首的第 1 段排在当前这一首的**副歌片段**（46 秒 ≈ 745KB）后面
+  // ⇒ 换歌那道门（服务端只认下一首的第 1 段，`onlineNextLoadedAll`）就被那一大块拖住
+  // ⇒ 「等副歌加载完才换歌」。实测（慢网下）：全局链里下一首的第 1 段比当前这一首的
+  // 副歌片段**晚 600ms**才开始取 ⇒ 门就晚 600ms 才被喂到。
+  //
+  // 键是「角色 + 歌号」：换歌之后同一首歌会同时占两个角色（刚才是「下一首」、现在是「当前这一首」）
+  // ⇒ 两个角色各走各的链，换歌那一刻不用等另一条链的尾巴
+  // （字节是同一份，`segPrefetches` 按「歌号+窗口」去重 ⇒ 不会下两遍）。
+  const songChains = new Map();   // '角色|歌号' → 这条链的尾巴（在途的那一趟）
   // 换房 ⇒ 上面那两张表里的记录全是**上一个房间**的（歌号可能撞号）⇒ 连带作废。
   // 这正是「本局不重问、下一局/换房再问」里「换房再问」的落点：不清表的话，
   // 新房撞上同一首歌号时会命中上一房的 unknown ⇒ 这一局永远不重问。
@@ -261,17 +291,188 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
 
   // 问回来的东西写回服务端：整首多长走既有的报时长，副歌起点走既有的报副歌
   //（都是既有通道，不新开路由）。片段模式下报的一定是**整首**长度，不是这一段多长。
-  async function writeClipInfo(plan, s) {
+  // **这份 plan 是哪一首歌的**：songId（不传 = 当前这一首）。
+  // 预取下一首时问回来的那份 plan 是**下一首**的 ⇒ 拿它报「当前这一首」会把下一首的歌长
+  // 与副歌起点写进当前这一首（服务端按歌号核对 ⇒ 写错歌号就是污染，ADR-0036）。
+  // 下一首的那份由 reportNextSongDuration 报（带歌号，服务端按歌号存）。
+  async function writeClipInfo(plan, s, songId) {
     if (!plan || !s) return;
+    const sid = songId || s.songId;
+    if (sid !== s.songId) return;      // 不是当前这一首 ⇒ 不往「当前这一首」身上写
     if (plan.total > 0) await reportDur(plan.total, s);
-    // 副歌起点只报「现在这一首」（/chorus 记的就是当前这一首的副歌）
-    // 同一首只报一次：倒计时里的准备、正式加载、猜歌阶段的后台取字节都会走到这儿
-    //（不按歌去重 ⇒ 实测同一首报了 3 次，Network 面板里看着像出了三回事）。
-    if (plan.chorusAt != null && s.songId && reportedChorusFor !== s.songId) {
-      reportedChorusFor = s.songId;
-      const roomId = h.getRoomId ? h.getRoomId() : '';
-      if (roomId) { try { await h.api(`/api/room/${roomId}/chorus`, { at: plan.chorusAt }); } catch { /* 报不上就算了 */ } }
+    // **副歌起点不报**（ADR-0040）：切片模式下服务端自己就分析出来了（?info=1 回的
+    // chorusAt 就是它算的，缓存在 clip 目录里）⇒ 客户端再报一遍，是把同一个数在房间里
+    // 传一趟（实测还比取副歌片段晚了 8 秒）。
+    // 整首模式（服务端没装 ffmpeg）由 js/room-page/chorus.mjs 那条路报：那时服务端算不出来，
+    // 客户端本地算出来再报给全房间。
+  }
+
+  /* ================= 下一首的「排期」：歌长揭底后报、副歌起点不报（ADR-0036 / ADR-0040） ================= */
+  // 下一首有三件事要跟服务端说，各有各的时机（先后顺序不是碰巧，是定下来的）：
+  //
+  // ① **整首长度**（POST /duration，带歌号）—— **揭底之后立刻报**。
+  //    服务端收到就把下一首的两段起点定好（nextSongStartAt）并推快照 ⇒ 客户端趁这一首
+  //    还在副歌里把两段都取回来 ⇒ 换歌那一刻直接出声（不必现取：现取要等服务端现切，
+  //    弱网下 1~3 秒 ⇒ 开播那一刻是空的 —— 上一轮实测整首歌晚开约 0.65 秒）。
+  //    **早报不会白报**：下一首是**这一首开始时就定好的**（`js/room/songs.mjs` 的
+  //    prepareNextSong 只定一次，换歌那一刻不重抽）⇒ 现在报的就是马上要播的那一首。
+  //
+  // ② **「下一首的这一块好了」**（POST /loaded，带歌号）—— 资源流水线每取完一块报一声
+  //    （ADR-0039：第 1 段 → 第 2 段 → 第 3 段 → 副歌，揭底就开始跑，不等倒计时）。
+  //    服务端在倒计时数完时看的是「在线的人都报好了第 1 段没有」（`onlineNextLoadedAll`）：
+  //    **门只认第 1 段**（换歌那一刻要播的就是它）⇒ 其余几块 20 秒后才用得上，不喂门。
+  //    副歌起点**不再由客户端报**（ADR-0040）：切片模式下服务端自己算得出（?info=1 就带着它），
+  //    客户端再报是把同一个数传一趟；整首模式才由客户端本地算出来报（chorus.mjs）。
+  //
+  // 顺序「报告 → 音频」是**依赖关系**保证的，不靠约定：客户端要取下一首的第一段，
+  // 就必须先在快照里看到服务端给出的起点，而服务端只有收到 /duration 才会给那个起点。
+  let reportedNextDurFor = '';      // 下一首的歌号：整首长度报过了
+  let nextDurPromise = null;       // 正在报歌长的那一趟（防重复：快照每 400ms 来一份，
+                                    // 而这个函数是 async ⇒ await 期间下一份快照又进来了 ⇒
+                                    // 实测同一首的 /chorus 报了 2 次、/duration 报了 3 次）。
+                                    // **谁都能等它**：下一首的流水线要等它报完才开跑（顺序契约）。
+  let nextDurFor = '';             // 正在报的是哪一首
+
+  // ① 下一首的整首长度：揭底之后就报（服务端据此定下一首的段起点 ⇒ 客户端才有窗口去取段）
+  //    **返回这一趟的 Promise**：调用方要能等「报完了」——
+  //    下一首的流水线得排在它后面（用户要的那条线：?info=1 → /duration → 第 1 段 → …，ADR-0039）。
+  async function reportNextSongDuration(s) {
+    if (!s || s.phase !== 'chorus' || !s.nextSongId) return;
+    const sid = s.nextSongId;
+    if (reportedNextDurFor === sid) return;
+    // **在飞守卫**：同一首同时只跑一趟（报之前就占位，不等报完）
+    if (nextDurPromise) {
+      if (nextDurFor === sid) { await nextDurPromise; return; }   // 等那一趟报完
+      return;
     }
+    nextDurFor = sid;
+    nextDurPromise = (async () => {
+      try {
+        const roomId = h.getRoomId ? h.getRoomId() : '';
+        if (!roomId) return;
+        const plan = await askClipInfo(s, sid);
+        if (!plan || plan.failed) return;      // 问不到：不知道就别报（别拿猜的值去污染服务端）
+        if (!(plan.total > 0)) return;
+        await h.api(`/api/room/${roomId}/duration`, { duration: Math.round(plan.total), song: sid });
+        reportedNextDurFor = sid;               // 报上了才记：报不上要能再来一次
+      } catch { /* 报不上就算了：下一份快照会再试 */ }
+      finally {
+        if (nextDurFor === sid) { nextDurFor = ''; nextDurPromise = null; }
+      }
+    })();
+    return nextDurPromise;
+  }
+
+  /* ================= 资源流水线（ADR-0039） ================= */
+  // 一首歌的资源按**同一条顺序**取，每取完一块报一声「加载好」：
+  //   第 1 段 →（已加载）→ 第 2 段 →（已加载）→ 第 3 段 →（已加载）→ 副歌 →（已加载）
+  // 两条流水线：
+  //   · 下一首：**揭底就跑**（这一首还在唱；下一首的副歌片段要到换歌之后 45 秒才用得上 ⇒ 这会儿取正好）；
+  //   · 当前这一首：**进猜歌页面就跑**（开场那 3 秒倒计时里）。
+  // 流水线**不受倒计时影响**，也不打断倒计时 —— 它只是一串后台下载。
+  // （这一条取代 ADR-0034 的第 ② 条：下一首的副歌片段不再等「进入下一首」的倒计时，
+  //   改到揭底时按同一条流水线取。）
+  //
+  // 「已加载」带 part（seg1 / seg2 / seg3 / chorus）：服务端换歌的门**只认第 1 段**
+  //（换歌那一刻要播的就是它）；其余几段报上去服务端收下但不记账（20 秒后才用得上）。
+  const PIPE_PARTS = ['seg1', 'seg2', 'seg3', 'chorus'];
+  const PIPE_MAX_TRIES = 3;     // 一块取不到 ⇒ 试三次还不成 ⇒ 跳过这一块（不谎报「加载好」）
+  const PIPE_RETRY_MS = 2000;   // 退避：快照每 400ms 一份，不退避就是每份都重取一趟
+  const pipes = { cur: null, next: null };
+
+  // 排到**这一条**链上（ADR-0039）：链上排在前面的先取完 ⇒ 同一首歌的四块按顺序取；
+  // 别的歌不在这儿排队（下一首不用等当前这一首的副歌片段）。
+  function enqueueChain(key, task) {
+    const prev = songChains.get(key) || Promise.resolve();
+    const p = prev.catch(() => {}).then(task);
+    const tail = p.catch(() => {});
+    songChains.set(key, tail);
+    // 链空了就把这一条记录删掉（歌一首接一首地换，这张表不能一直长）
+    tail.then(() => { if (songChains.get(key) === tail) songChains.delete(key); });
+    return p;
+  }
+
+  // 这一块（某一段）的歌内起点（服务端唯一定义起点，ADR-0001）：
+  //   数字 = 起点（秒）；null = 没有这一块（跳过）；0 = 还没定（等下一份快照）。
+  //   当前这一首：第 1 段 startAt、第 2 段 nextStartAt、第 3 段 thirdStartAt；
+  //   下一首：nextSongStartAt / nextSongNextStartAt / nextSongThirdStartAt。
+  function pipeStartAt(s, kind, part) {
+    const raw = (kind === 'cur')
+      ? (part === 'seg1' ? s.startAt : (part === 'seg2' ? s.nextStartAt : s.thirdStartAt))
+      : (part === 'seg1' ? s.nextSongStartAt : (part === 'seg2' ? s.nextSongNextStartAt : s.nextSongThirdStartAt));
+    if (raw === null || raw === undefined) return null;    // 没有这一块
+    const t = Number(raw);
+    return isFinite(t) ? t : 0;                          // 0 = 待定
+  }
+
+  // 强行把链条往后推一格（比如当前这一段装不上 ⇒ 别把后面的下载一起带走，ADR-0010）。
+  // 只是**不报**那一段的「加载好」：它确实没装好 ⇒ 不谎报。
+  function advancePipeline(s, kind, step) {
+    let st = pipes[kind];
+    if (!st) {
+      st = { songId: kind === 'cur' ? (s.songId || '') : (s.nextSongId || ''), step: 0, busy: false, tries: 0, at: 0, durWaitAt: 0 };
+      pipes[kind] = st;
+    }
+    if (step > st.step) st.step = step;
+    pumpPipeline(s, kind);
+  }
+
+  // 推进一条流水线：能往下走就走一步（一步取完才走下一步）。
+  function pumpPipeline(s, kind) {
+    if (!s) return;
+    const pl = player();
+    if (!pl || !pl.clip) return;          // 整首模式没有「段」这回事（那条路走整首）
+    const songId = kind === 'cur' ? (s.songId || '') : (s.nextSongId || '');
+    if (!songId) return;
+    let st = pipes[kind];
+    if (!st || st.songId !== songId) {
+      st = { songId, step: 0, busy: false, tries: 0, at: 0, durWaitAt: 0 };
+      pipes[kind] = st;
+    }
+    if (st.busy) return;
+    const part = PIPE_PARTS[st.step];
+    if (!part) return;                    // 跑完了
+    // 当前这一首的第 1 段是「装进播放器」那一步（prepareSongForStart / loadRoomSong 干的）：
+    // 它装好了才有第 2 段可取（顺序契约：第 1 段 → 第 2 段 → 第 3 段 → 副歌）。
+    if (kind === 'cur' && st.step === 0) {
+      if (audioReadyFor !== songId) return;   // 第 1 段还没装好 ⇒ 等它（下一份快照再来）
+      st.step = 1;
+      return pumpPipeline(s, kind);
+    }
+    // 这一块要什么？段要服务端的起点（还没定 ⇒ 等下一份快照）；副歌要问回来的信息。
+    let win = null;
+    if (part !== 'chorus') {
+      const t = pipeStartAt(s, kind, part);
+      if (t === null) { st.step += 1; return pumpPipeline(s, kind); }   // 没有这一块 ⇒ 跳过
+      if (!(t > 0)) return;                                            // 还没定 ⇒ 等
+      win = segmentWindow(t, (s.dur || s.soloDur || 1));
+    }
+    // 退避：这一块刚试过 ⇒ 等一会儿再试（快照每 400ms 一份）
+    if (st.at && Date.now() - st.at < PIPE_RETRY_MS) return;
+    st.busy = true;
+    st.at = Date.now();
+    const total = Math.round(Number(kind === 'cur' ? s.songDuration : s.nextSongDuration) || 0);
+    const p = enqueueChain(`${kind}|${songId}`, () => (part === 'chorus'
+      ? prefetchChorusClipOf(s, songId, kind === 'cur' ? s.songDuration : s.nextSongDuration)
+      : prefetchSegmentFor(s, songId, win, segKey(songId, win), { totalSec: total })));
+    p.then((r) => {
+      st.busy = false;
+      if (r === 'ok') {
+        // 这一块的字节真在手里了 ⇒ 报一声「加载好了」（带 part）
+        reportLoaded(songId, part);
+        st.step += 1;
+        st.tries = 0;
+        st.at = 0;
+      } else if (r === 'skipped') {
+        // 这一块压根没法预取（切不了 / 没有副歌起点）⇒ 终态，往下走（不谎报「加载好」）
+        st.step += 1;
+        st.at = 0;
+      } else {
+        st.tries += 1;
+        if (st.tries >= PIPE_MAX_TRIES) { st.step += 1; st.tries = 0; st.at = 0; }
+      }
+      pumpPipeline(s, kind);
+    }).catch(() => { st.busy = false; });
   }
 
   /* ================= 播放同步 ================= */
@@ -295,10 +496,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
           if (sameSong) resumeSegment(s);
           else loadRoomSong(s);
         }
-        // 下一段的字节：每一份快照都看一眼（起点被服务端重算过 ⇒ 窗口变了 ⇒ 重新取）
-        const nextP = startNextSegmentPrefetch(s);
-        // 副歌片段：排在下一段之后取（ADR-0010 的串行：当前 → 下一段 → 副歌）
-        chainChorusClip(s, nextP);
+        // 资源流水线（ADR-0039）：当前这一首接着取（第 1 段已在播放器里 ⇒ 从第 2 段开始）
+        pumpPipeline(s, 'cur');
         // 到点自己切（ADR-0004）：服务端每 400ms 才看一次房间，等它开口要晚几百毫秒
         scheduleLocalSegmentSwitch(s);
       }
@@ -354,7 +553,18 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         // 封面归播放器管（页面不直接写 els.art）：地址报给它，请求与样式它自己管
         const cover = coverUrl(s.id, s.songId);
         const pl = player();
-        if (cover && pl && pl.setCover) pl.setCover(cover);
+        if (cover && pl && pl.setCover) {
+          pl.setCover(cover);
+          // 封面**刚挂上**（换了歌）⇒ 下面「下一首的准备」晚一个宏任务再发。
+          // 为什么：浏览器把 `<img>` 的取图排在同一个 tick 里的 fetch **后面**
+          // （实测：同一拍里先设 img.src 再 fetch ⇒ 服务器先收到 fetch；
+          //  隔一个 setTimeout(0) ⇒ 封面先到）⇒ 不让一拍的话，网络日志里
+          //  就是「先 ?info=1 后封面」，而我们要的顺序是封面先（ADR-0036）。
+          if (cover !== lastCoverUrl) {
+            lastCoverUrl = cover;
+            coverPrepPending = true;
+          }
+        }
       }
     }
     // 倒计时那几秒就把这一首的音频装好（只装不出声），省得开播那一刻才开始下载
@@ -363,14 +573,67 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       if (s.phase === 'starting') prepareSongForStart(s).catch(() => {});
       else roomAudio.preload(s).catch(() => {});
     }
+    if (coverPrepPending) {
+      // 封面刚挂上 ⇒ 下一首的这些请求晚一个宏任务（见 prepNextSong 的注释）
+      scheduleNextSongPrep();
+    } else {
+      prepNextSong(s);
+    }
+  }
+
+  // 「下一首」这一摊事（ADR-0034 / ADR-0036）：问信息、报歌长、报副歌起点、
+  // 取下一首的片段、跟服务端确认「准备好了」。
+  function prepNextSong(s) {
+    if (!s) return;
     // 下一首的片段：服务端把它的起点定好了就取（ADR-0011）⇒ 换歌那一刻直接出声。
     // 幂等：每份快照都会调，但同一段只取一次。
-    prefetchNextSongSegment(s);
     // 换下一首的倒计时一开始（服务端已经定下 nextSongId）就去把下一首取下来，
     // 别等 3 秒数完再开始下载。
     // **不限于最后 3 秒**（ADR-0011）：副歌一进来就去问下一首的信息 ⇒ 服务端拿到精确歌长
     // ⇒ 它的段起点定好 ⇒ 客户端拿到下一份快照就能取下一首的片段（慢慢取，别挤在 3 秒里）。
     if (s.phase === 'chorus' && s.nextSongId) prefetchNextSong(s);
+    // 下一首的**整首长度**：揭底之后就报（ADR-0036）⇒ 服务端定下下一首的段起点
+    // ⇒ 客户端才有窗口去取下一首的第一段（上面那句）⇒ 换歌那一刻直接出声。
+    // **等它报完再开下一首的流水线**（顺序契约，ADR-0039）：
+    // 用户要的那条线是「?info=1 → /duration → 第 1 段 → 已加载 → 第 2 段 → …」。
+    // 下一首的**副歌起点不报**（ADR-0040）：切片模式下服务端自己算得出（?info=1 就带着它）。
+    const durP = reportNextSongDuration(s);
+    // 下一首的资源流水线（ADR-0039）：**揭底（副歌阶段）一进来就跑** ——
+    // 第 1 段 → 第 2 段 → 第 3 段 → 副歌，每取完一块报一声「加载好」。
+    // **不等倒计时**：那 3 秒里它照样在后台取（ADR-0039）。
+    //
+    // **只在揭底跑**（跟旧的一样）：用户要的那条线是「揭底 → 封面 → ?info=1 → /duration
+    // → 第 1 段 → 已加载 → …」（ADR-0039）。不等揭底就跑的话，下一首那几个下载
+    // （连 46 秒的副歌片段）会提前一整轮跑到本轮的猜歌阶段去 ——
+    // 提前下那么多字节，等于提前把上一轮还没听完的带宽吃掉了。
+    if (s.phase === 'chorus') {
+      Promise.resolve(durP).then(() => {
+        // 用**最新**快照：等这一趟的工夫快照可能又换了（歌换了 ⇒ 歌号变了 ⇒ 取错歌）。
+        // 最新快照里没有下一首（还在等）⇒ 就用手上这份。
+        const st = state();
+        const snap = (st && st.nextSongId) ? st : s;
+        pumpPipeline(snap, 'next');
+      });
+    }
+  }
+
+  // 封面刚挂上时，「下一首的准备」晚一个宏任务（setTimeout 0）再发。
+  //
+  // 为什么要这一拍：浏览器把 `<img>` 的取图排在**同一个 tick 里的 fetch 后面**
+  // （实测：同一拍里先设 img.src 再 fetch ⇒ 服务器先收到 fetch，封面后到；
+  //  隔一个宏任务 ⇒ 封面先到）。我们要的顺序是「封面 → ?info=1 → /duration
+  //  → 第一段 → 「加载好」 → 第二段」（ADR-0036）⇒ 封面这一拍得先出去。
+  // 差一个宏任务（几毫秒）换这条顺序，值得。
+  //
+  // 用**最新**快照重跑：这一刻手上的快照可能已经旧了（歌换了 ⇒ 歌号变了 ⇒ 报错歌号）。
+  function scheduleNextSongPrep() {
+    if (coverPrepTimer) return;   // 同一拍里排一次就够了
+    coverPrepTimer = setTimeout(() => {
+      coverPrepTimer = null;
+      coverPrepPending = false;
+      const st = state();
+      if (st) prepNextSong(st);
+    }, 0);
   }
 
   // 把这一首的音频装进播放器（只装、不出声）。
@@ -392,7 +655,16 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // 这一首还没装上（取音频失败 / 正在重试）：先别出声，等重试装好了再说
     const loadP = roomAudio.preload(s);
     currentFetch = loadP.catch(() => {});
-    if (!await loadP) return;
+    if (!await loadP) {
+      // 装不上 ⇒ 这一段暂时没声（roomAudio 自己会重试），但**不许把后面的预取一起带走**：
+      // 下一段与副歌片段是这一题后面要用的 —— 一句 return 把它们一起消掉，
+      // 换段那一刻就得现取、副歌也得现取（ADR-0034 修的正是这个洞）。
+      const skew0 = h.serverSkew ? h.serverSkew(s) : clockSkewOf(s);
+      // 这一段没装上 ⇒ 链条从第 2 段接着走（不报这一段的「加载好」：它确实没装好）
+      advancePipeline(s, 'cur', 1);
+      scheduleSegmentRetry(s, skew0);
+      return;
+    }
     if (h.onAfterPreload) h.onAfterPreload(s);
     // 加载这段时间里（或者刚好在这之前）有人点了重播：以重播那一次为准，
     // 别让这次普通播放把「重播这一段」的状态行和进度条盖回去
@@ -404,10 +676,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       : (isNum(s.guessStartAt) && s.guessStartAt - skew > Date.now() ? s.guessStartAt - skew : 0);
     const pl = player();
     if (pl) pl.playSegmentAt(s.startAt || 0, s.dur || 1, '', { atMs });
-    // 本段开着的时候就把下一段取回来（服务端早把下一段的起点定好了，ADR-0001）
-    const nextP = startNextSegmentPrefetch(s);
-    // 副歌片段排在下一段后面（ADR-0010 的严格串行：当前 → 下一段 → 副歌）
-    chainChorusClip(s, nextP);
+    // 往后接着取（ADR-0039 的流水线）：第 2 段 → 第 3 段 → 副歌片段
+    pumpPipeline(s, 'cur');
     scheduleSegmentRetry(s, skew);
   }
 
@@ -433,7 +703,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       // 而它给的东西（整首长度、副歌起点）都不是「现在就要」⇒ 不挡取字节。
       // 顺带在问的时候学到「服务端能不能切片」（`serverCanClip`）。
       const infoP = askClipInfo(s, songId)
-        .then((plan) => { if (plan) writeClipInfo(plan, s).catch(() => {}); return plan; })
+        .then((plan) => { if (plan) writeClipInfo(plan, s, songId).catch(() => {}); return plan; })
         .catch(() => null);
       if (s.startAt > 0) {
         // 起点已经定好了（服务端算的）⇒ 这一段就是「马上要播的那一段」⇒ 直接取，不等 info
@@ -450,14 +720,13 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         await prefetchSegmentFor(s, songId, win, key);
       }
       // 装进播放器（只装不出声）：报「加载好」的是它（onReady），服务端等人齐了才开播
-      await roomAudio.preload(s);
-      // ② 预取片段：下一段（服务端早把起点定好了）紧接着取，别等换段那一刻
-      const nextP = startNextSegmentPrefetch(s);
-      // ③ 副歌片段：**排在这两个后面**（ADR-0010 的严格串行：当前 → 下一段 → 副歌）。
-      //    她是这一首里最重的一个下载（46 秒 ≈ 745KB）⇒ 晚一点取就少跟上面两段抢带宽与服务端的 ffmpeg；
-      //    但不再是「等这题快结束才取」（ADR-0007 那条已被 ADR-0010 取代）：
-      //    她在倒计时里就排上队，这一题的整个 60 秒都有时间取，等不到就跳过（取不到就照旧现取）。
-      chainChorusClip(s, nextP);
+      const ok = await roomAudio.preload(s);
+      // 往后接着取（ADR-0039 的流水线）：第 2 段 → 第 3 段 → 副歌片段。
+      // **不等倒计时**：流水线只是后台下载，倒计时该数还是数（ADR-0039）。
+      // 这一段装不上（切不出来）⇒ 别把后面的下载一起带走（ADR-0010）：
+      //   链条从第 2 段接着走，只是不报这一段的「加载好」（它确实没装好）。
+      if (!ok) { advancePipeline(s, 'cur', 1); return; }
+      pumpPipeline(s, 'cur');
     })();
     startPreps.set(key, p);
     if (startPreps.size > 8) startPreps.delete(startPreps.keys().next().value);
@@ -475,29 +744,6 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // **不 await**：她这一题用不上（这一题结束才用）⇒ 不许她挡着「加载好」的上报。
   //
   // 失败要退避：快照每 400ms 来一份 ⇒ 不退避的话，一次网络失败会变成每份快照都重取一趟。
-  const chorusQueue = { songId: '', status: '', at: 0 };
-  const CHORUS_RETRY_MS = 10000;
-  function chainChorusClip(s, nextP) {
-    if (!s || !s.songId) return;
-    if (chorusQueue.songId === s.songId) {
-      if (chorusQueue.status === 'ok') return;                  // 取到了（或这一首压根切不了）：不来第二趟
-      if (chorusQueue.status === 'queued') return;              // 已经在取：等它（快照每 400ms 一份，别排成一串）
-      if (chorusQueue.status === 'failed' && Date.now() - chorusQueue.at < CHORUS_RETRY_MS) return;  // 退避中
-    }
-    chorusQueue.songId = s.songId;
-    chorusQueue.status = 'queued';
-    chorusQueue.at = Date.now();
-    // 等下一段取完（顺序契约）⇒ 再取副歌片段
-    Promise.resolve(nextP).catch(() => {}).then(() => prefetchChorusClip(s)).then((r) => {
-      if (chorusQueue.songId !== s.songId) return;   // 已经换歌了：这一份的结果不作数
-      chorusQueue.status = (r === 'ok' || r === 'skipped') ? 'ok' : 'failed';
-      chorusQueue.at = Date.now();
-    }).catch(() => {
-      if (chorusQueue.songId !== s.songId) return;
-      chorusQueue.status = 'failed';
-      chorusQueue.at = Date.now();
-    });
-  }
 
   /* ================= 到点自己切段（ADR-0004） ================= */
   // 服务端每 400ms 才看一次房间（`serve.mjs` 的 tick）⇒ 换段这件事最晚要晚 400ms 才被说出来
@@ -582,10 +828,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     } else {
       pl.playSegmentAt(s.startAt || 0, s.dur || 1, '', { atMs });
     }
-    // 本段开着的时候就把下一段取回来（服务端早把下一段的起点定好了）
-    const nextP = startNextSegmentPrefetch(s);
-    // 副歌片段：排在下一段之后取（ADR-0010 的串行：当前 → 下一段 → 副歌）
-    chainChorusClip(s, nextP);
+    // 往后接着取（ADR-0039 的流水线）：第 2 段 → 第 3 段 → 副歌片段
+    pumpPipeline(s, 'cur');
     scheduleSegmentRetry(s, skew);
   }
 
@@ -639,20 +883,26 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   }
 
   /* ================= 报给服务端 ================= */
-  // 告诉服务端「这一首（或副歌里预取的下一首）的音频我取到本机了」。
-  // 带上歌号：服务端据此区分「这一首加载好」和「下一首预取好」——
-  // 换歌前必须所有人都预取完，否则会有人边下边听、那一首还会被重新请求一遍。
-  async function reportLoaded(songId, kind = 'cur') {
+  // 告诉服务端「这一块加载好了」—— 一块一块地报（ADR-0039）。
+  // body 带歌号（哪一首）与 part（哪一块：seg1 / seg2 / seg3 / chorus）。
+  // **不带「用途」**（ADR-0040）：「这一首」还是「下一首」由**服务端**按房间当下的状态判
+  //（带歌号、且歌号就是下一首 ⇒ 记「下一首」，否则记「这一首」）。
+  // 客户端自己声明用途反而惹事：同一首歌的同一块在换歌那一刻会被报两遍
+  //（揭底时当「下一首」报一遍，换歌后当「这一首」又报一遍 —— 字节早就在手边 ⇒ 三声纯噪音）。
+  // 服务端的换歌门**只认第 1 段**（换歌那一刻要播的就是它）⇒ 其余几块照样报、照样记，
+  // 但它们不喂门。
+  async function reportLoaded(songId, part = 'seg1') {
     const roomId = h.getRoomId ? h.getRoomId() : '';
     if (!roomId) return;
-    // 「下一首已经预取好」和「这一首已经加载好」是两件事，同一个歌号会同时出现在两边
-    //（副歌里预取的就是马上要换成的那一首）：键里必须带上用途，
-    // 否则第二次报告会被这里吞掉，服务端一直在等，页面就卡在「正在加载中」。
-    const k = `${kind}:${songId || 'now'}`;
+    const p = part || 'seg1';
+    // 同一首歌的同一块**只报一次**（ADR-0040）：键 = 块 + 歌号。
+    // 换歌那一刻客户端会把「当前这一首」的链重跑一遍，但字节早就在手边 ⇒ 以前会连着报三声
+    // （seg2 / seg3 / 副歌）。服务端对重复是幂等的（不重记、不落盘、不广播）⇒ 纯噪音。
+    const k = `${p}:${songId || 'now'}`;
     if (reportedLoadedFor.has(k)) return;
     reportedLoadedFor.add(k);
-    if (reportedLoadedFor.size > 8) reportedLoadedFor.delete([...reportedLoadedFor][0]);
-    try { await h.api(`/api/room/${roomId}/loaded`, songId ? { song: songId } : {}); } catch { /* 报不上就算了，不能卡住流程 */ }
+    if (reportedLoadedFor.size > 16) reportedLoadedFor.delete([...reportedLoadedFor][0]);
+    try { await h.api(`/api/room/${roomId}/loaded`, songId ? { song: songId, part: p } : {}); } catch { /* 报不上就算了，不能卡住流程 */ }
   }
 
   /* ================= 下一首 ================= */
@@ -663,15 +913,20 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   async function prefetchNextSong(s) {
     if (!s || !s.nextSongId) return;
     const id = s.nextSongId;
-    if (reportedLoadedFor.has(`next:${id}`)) return;   // 这一首已经报过了
+    if (reportedLoadedFor.has(`seg1:${id}`)) return;   // 这一首已经报过了
     if (prefetchedSongId === id) return;     // 正在取，别并起来取两遍
+    if (nextPrepTried === id && Date.now() - nextPrepAt < 2000) return;   // 刚跑过这一趟，退避一下
+    nextPrepTried = id;
+    nextPrepAt = Date.now();
     prefetchedSongId = id;
     const src = audioBaseOf(s, id);
+    // 「下一首的字节真在手里了吗」——决定要不要报「下一首加载好」（ADR-0036）。
+    let bytesInHand = false;
     try {
       const pl = player();
       if (!pl) {
-        // 播放器还没起来：这一首没取到。nextAudioReadyFor 不能再照着填
-        // （填了就等于骗自己「字节已经在本机」，换歌时那一下会直接哑掉），
+        // 播放器还没起来：这一首没取到。
+        // （填了「字节已经在本机」＝骗自己，换歌时那一下会直接哑掉，）
         // loaded 也不报 —— 服务端等下一轮重试（隔两秒）再收。
         console.warn('[room] player 未就绪，跳过预取下一首');
         lastNextLoadTry = Date.now() + 2000;
@@ -691,20 +946,24 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       //  G2「一首歌 ≤2 个片段」也破了。）
       const win = (plan && plan.clip) ? chorusWindow(plan.chorusAt) : null;
       if (win) {
-        // 这一首的**副歌片段不在这里取**（ADR-0005）：它是这一首里最重的一个下载
-        // （46 秒音频 ≈ 745KB，服务端要切整整 46 秒），可它要到 60 秒之后才用得上。
-        // 在这里取，它会把「马上要用的当前片段」和「下一段」一起挤慢
-        //（服务端抢 ffmpeg、客户端抢带宽）—— 开播那一刻就迟了。
-        // 改到这一首自己的倒计时里取，排在当前片段、预取片段之后（prepareSongForStart）。
-        nextAudioReadyFor = id;
-        // 报的是**整首**长度（服务端给的 total），不是这一段多长
-        if (plan.total > 0) await h.api(`/api/room/${s.id}/duration`, { duration: plan.total, song: id });
+        // 下一首的**副歌片段不在这里取**（ADR-0005）：它是下一首里最重的一个下载
+        // （46 秒音频 ≈ 745KB，服务端要切整整 46 秒），可它要到换歌之后 45 秒才用得上。
+        // 在这里取（副歌一进来就取），下一首那时还没定 —— 可能换歌 ⇒ 白下 745KB。
+        // 它改到**换下一首的倒计时一开始**取（ADR-0034）：那时下一首已经定了，跑不掉。
+        // 片段模式下这一首的**段字节**由资源流水线取（它知道起点）⇒
+        // 这里不再管「下一首的音频已在手」——
+        // 段字节到手那一刻流水线会报一声「加载好了」（ADR-0036：加载遮罩与「加载好」要说同一件事）。
+        // 歌长**不在这里报**：reportNextSongDuration 统一报（同一首歌只报一次、带上歌号），
+        // 这两个口子都报就是同一首歌报两遍（服务端不介意，但没必要）。
+        return;   // 片段模式下这里没别的事可做了（早退 ⇒ 不用每份快照都重算一遍窗口）
       } else if (plan && plan.clip === false) {
         // 降级（**整首预取只走这一条**）：服务端说这一首切不了（clip=false = 没装 ffmpeg）
         // ⇒ 换歌之后这一首本来就要整首放，这时先把整首取下来是对的
         //（和 load 那条路一致：那里也是「明确切不了」才走整首 —— 问不到不算切不了）。
         const total = await pl.prefetchSong(src);
-        nextAudioReadyFor = id;    // 字节到手了，换过去不用再下
+        bytesInHand = true;        // 整首在手里 ⇒ 「下一首加载好」可以报
+        // 歌长：整首模式拿不到服务端的 total（没 ffmpeg 时 ?info=1 不给 total）
+        // ⇒ 这里量到的长度就是唯一的来源，要报（reportNextSongDuration 报不了这个数）。
         if (total > 0) await h.api(`/api/room/${s.id}/duration`, { duration: total, song: id });
       } else {
         // 这一格**不许**退回整首（`js/room-page/SPEC.md`「问题与验收判据」一节 G1：整首请求 = 0）：
@@ -724,9 +983,14 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
       // ⇒ `prefetchedSongId === id` 把 2 秒后的重试吃掉、loaded 也报不出去。
       prefetchedSongId = '';
     }
-    // 取完（或取失败）都要报一声：服务端要等在线的人都报过下一首才换歌
-    await reportLoaded(id, 'next');
-    if (!reportedLoadedFor.has(`next:${id}`)) lastNextLoadTry = Date.now();
+    // 「下一首加载好」**只在字节真在手里时报**（ADR-0036）：
+    //  · 整首模式：整首已经取下来 ⇒ 报（换过去不用再下，服务端可以放心换歌）。
+    //  · 片段模式：这里只拿到了信息，**段字节还没到手** ⇒ 不报 ——
+    //    报了服务端就会以为下一首准备好了、到点就换歌 ⇒ 换歌那一刻有人手里还没有那一段
+    //    ⇒ 那个人一个人迟到（破「所有人同一刻听同一段」）。
+    //    片段模式的那一声由资源流水线报（第一段字节到手那一刻）。
+    if (bytesInHand) await reportLoaded(id, 'seg1');
+    if (!reportedLoadedFor.has(`seg1:${id}`)) lastNextLoadTry = Date.now();
   }
 
   // 兜底：倒计时里那一次没取成（网络抖、或者那一刻页面还没拿到 nextSongId），
@@ -740,34 +1004,43 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   }
 
   /* ================= 猜歌阶段：下一段的预取（ADR-0001 / ADR-0002） ================= */
-  // 预取**这一首的副歌片段**（ADR-0003）：副歌开播时现取要下 46 秒的音频（≈700KB），
+  // 预取**某一首的副歌片段**（ADR-0003）：副歌开播时现取要下 46 秒的音频（≈700KB），
   // 弱网下那一下就是「副歌开头一卡」。猜歌阶段有整一分钟，提前取好，副歌一开播就能出声。
   // 跟下一首的副歌预取（prefetchNextSong）同一套：同一首歌的 ?info=1 只问一次，
   // 窗口走 js/chorus-core.js 的 chorusWindow —— 跟副歌开播那边算出来的必须逐字相同。
-  async function prefetchChorusClip(s) {
+  // `songId` / `songSec` 是「取哪一首」：当前这一首用 s.songId / s.songDuration；
+  // 下一首用 s.nextSongId / s.nextSongDuration（ADR-0034）——
+  // 认整首时算字节上限要的是**那一首**的长度（拿别的歌的长度算，上限就错了）。
+  async function prefetchChorusClipOf(s, songId, songSec) {
     const pl = player();
     // 不看 `pl.clip`（那是播放器**当前**是不是片段模式）：这一首还没装上时它还指着上一首。
     // 这首歌能不能切片由 `plan.clip` 说（问不到就当不能，不预取）。
     if (!pl) return 'failed';                 // 播放器还没就绪 ⇒ 后面再试（退避）
-    if (!s || !s.songId) return 'skipped';
-    const plan = await askClipInfo(s, s.songId);
+    if (!songId) return 'skipped';
+    const plan = await askClipInfo(s, songId);
     if (!plan || plan.clip !== true) return 'skipped';   // 切不了就别预取（整首路径由正式加载那条路管）
     const win = chorusWindow(plan.chorusAt);
     if (!win) return 'skipped';
-    const url = pl.clipSrcFor(audioBaseOf(s, s.songId), win.t, win.d);
+    // 认整首时算字节上限要的是**那一首**的长度：快照里的 nextSongDuration 可能还是 0
+    // （下一首的段起点还没定）⇒ 用 ?info=1 问回来的精确歌长兜底（问不到就不知道 ⇒ 按最宽的上限算）。
+    const totalSec = (Number(songSec) > 0) ? Number(songSec) : (Number(plan.total) || 0);
+    const url = pl.clipSrcFor(audioBaseOf(s, songId), win.t, win.d);
     if (pl.hasClipBytes && pl.hasClipBytes(url)) return 'ok';   // 已经在手边了
     if (chorusFetches.has(url)) return chorusFetches.get(url);   // 已经在取：等同一趟，不并起来取两遍
-    // 取下来（fetch 一次）：浏览器把它留在缓存里，副歌开播时同一个地址直接命中；
-    // 字节也留在手里（ADR-0003）—— 副歌一开播就能直接装进播放器。
+    // 取下来（分几趟 fetch）：字节留在手里（ADR-0003）—— 副歌一开播就能直接装进播放器，
+    // 不用让浏览器按同一个地址再请求一次。
     // 这一趟**排在最后**：当前片段、预取片段都到手了才轮到她（ADR-0005 / ADR-0010）。
     const p = (async () => {
       try {
         // 走片段那条路同一个函数：它认得出「服务端把整首代理过来了」（降级服务器），
         // 认出来就记成「切不了」，并把整首的字节交出去（别下两遍）——
         // **不认的话**会把整首当成这一段的字节留在手里（喂错位置）。
-        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, s.songId, s.songDuration);
+        // 分块顺序取（ADR-0044）：这一块是 46 秒 ≈ 750KB —— 一次下手会把同一拍里的
+        // 小请求（点「进入下一首」的 /ready 就在这一拍）压在它后面（实测 1.97s）。
+        // 分成 48KB 一块顺序取 ⇒ 同一拍里最多只有 48KB 在飞 ⇒ 小请求不等它。
+        const got = await takeSegment(url, win.d, { 'x-gts-prefetch': '1' }, songId, totalSec, { chunked: true });
         if (got.whole) {
-          if (pl.rememberWholeBytes) pl.rememberWholeBytes(audioBaseOf(s, s.songId), got.bytes, got.type);
+          if (pl.rememberWholeBytes) pl.rememberWholeBytes(audioBaseOf(s, songId), got.bytes, got.type);
           return 'failed';
         }
         if (pl.rememberClipBytes) pl.rememberClipBytes(url, got.bytes);
@@ -778,6 +1051,8 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     p.finally(() => chorusFetches.delete(url));
     return p;
   }
+
+
   // 下一段的窗口：服务端在**本段开始时**就把下一段的歌内起点定好了，随快照下发（字段 nextStartAt）：
   //   null = 没有下一段（已经是最后一段）；0 = 下一段存在但起点待定（歌长还不知道）。
   // 起点待定 ⇒ 不预取（等服务端重算（歌长读出来后会 resegment）之后快照会再给一次）。
@@ -795,17 +1070,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // ⇒ 一秒 CLIP_BYTES_PER_SEC 字节。拿回来的字节远大于这个 ⇒ 那**不是一段**，是整首
   // （服务端切不了 ⇒ 把整首代理过来了，见 `server/rooms-http.mjs` 的 clip 分支）
   // ⇒ 认出来、记成「切不了」，别把整首当成 3 秒片段喂给播放器（那会播错位置）。
-  // 取这一段的字节（取不到就抛 ⇒ 调用方决定回落）
-  // `headers` 用来标「这是预取」：服务端据此把预取排在正式取后面（ADR-0004 的并发规矩）。
-  async function fetchSegmentBytes(url, headers) {
-    const res = await fetch(url, headers ? { headers } : {});
-    if (!res || !res.ok) throw new Error(`clip ${res && res.status}`);
-    const bytes = await res.arrayBuffer();     // 读掉：浏览器才把它留在 HTTP 缓存里
-    const type = (res.headers && res.headers.get && res.headers.get('content-type')) || 'audio/mpeg';
-    return { bytes, type };
-  }
-
-  // 这份字节像不像「一段」而不是「整首」（降级服务器把整首代理过来时靠它认出来）。
+  //
   // 上限怎么算（每个数都有出处，别凭感觉调）：
   //   · 一段该多大：服务端按 CLIP_BPS 重编码 ⇒ 一秒 CLIP_BYTES_PER_SEC 字节
   //     （常量在 js/chorus-core.js：服务端与浏览器共用一份，改码率两边一起改）；
@@ -817,16 +1082,24 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   //     （下限取「这一段自己该有多大」：免得 d 很大时把 legit 的一段误判成整首。）
   // 判错的后果：把整首当成片段留在手里 ⇒ 喂错位置（所以宁可宽松一点也不可太紧）。
   // 3 秒的一段 ≈ 48KB ⇒ 上限 ≈ 128KB；一首十秒的歌就有 160KB ⇒ 认得出是整首。
-  function looksLikeSegment(buf, durSec, songSec) {
-    const bytes = buf && buf.byteLength ? buf.byteLength : 0;
-    if (!bytes) return false;
+  //
+  // 这个上限有两个用处：① 认出「整首」（looksLikeSegment）；
+  // ② 分块取之前先问一句「这一段到底多大」（ADR-0044：服务端把整首代理过来时，
+  // 别分块下几 MB 的整首 —— 改回整段取一次，让调用方照旧认出它是整首）。
+  function segmentByteLimit(durSec, songSec) {
     const d = Math.max(1, Math.round(Number(durSec) || 1));
     let limit = Math.min(CLIP_MAX_BYTES, d * CLIP_BYTES_PER_SEC * 2 + 32 * 1024);
     const total = Math.round(Number(songSec) || 0);
     if (total > 0) {
       limit = Math.min(limit, Math.max(Math.round(total * CLIP_BYTES_PER_SEC * 0.5), d * CLIP_BYTES_PER_SEC * 2));
     }
-    return bytes <= limit;
+    return limit;
+  }
+  // 这份字节像不像「一段」而不是「整首」（降级服务器把整首代理过来时靠它认出来）。
+  function looksLikeSegment(buf, durSec, songSec) {
+    const bytes = buf && buf.byteLength ? buf.byteLength : 0;
+    if (!bytes) return false;
+    return bytes <= segmentByteLimit(durSec, songSec);
   }
 
   // 整首的字节（降级服务器：任何片段地址都代理整首）：**同一首只取一次**——
@@ -837,10 +1110,16 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
   // 返回 { bytes, type }（是一段）或 { whole: true, bytes, type }（服务端把整首代理过来了）。
   // 认出是整首时**顺手记下「服务端切不了」**（serverCanClip）—— 后面的片段就别再费劲取了；
   // 整首的字节也一起交出去（正式加载那条路直接拿它当整首放 ⇒ 整首不用下两遍）。
-  async function takeSegment(url, durSec, headers, songId, songSec) {
+  async function takeSegment(url, durSec, headers, songId, songSec, opts = {}) {
     const known = songId ? wholeBytes.get(songId) : null;
     if (known) return { whole: true, bytes: known.bytes, type: known.type };
-    const { bytes, type } = await fetchSegmentBytes(url, headers);
+    // `opts.chunked` ⇒ 分块顺序取（ADR-0044）：只有副歌片段（46 秒 ≈ 750KB）要分。
+    // `maxBytes` 顺手给上「这一段最多该有多大」：服务端把整首代理过来时，
+    // 分块那条路会认出整段太大 ⇒ 改回整段取一次（别分块下几 MB 的整首）。
+    const { bytes, type } = await fetchClipBytes(url, headers, {
+      chunked: !!opts.chunked,
+      maxBytes: segmentByteLimit(durSec, songSec),
+    });
     if (looksLikeSegment(bytes, durSec, songSec)) return { bytes, type };
     serverCanClip = false;
     if (songId) wholeBytes.set(songId, { bytes, type });
@@ -876,6 +1155,10 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         // 还没学到能力时**乐观按能切处理**：切不出来（400 / 502）由下面统一记 failed。
         // 已经学到「切不了」就别费劲了（预取会把整首拉下来，违反 G1「整首请求数 = 0」）。
         if (serverCanClip === false) { mark('failed'); return 'failed'; }
+        // 服务端不认这个歌号了 ⇒ 追它没有意义（必然 404），别再发请求（ADR-0041）。
+        if (songId && clipGone.has(songId)) { mark('failed'); return 'failed'; }
+        // 这一首已经证实切不出来（502）：别再发请求（ADR-0048）
+        if (songId && clipDead.has(songId)) { mark('failed'); return 'failed'; }
         const url = pl.clipSrcFor(audioBaseOf(s, songId), win.t, win.d);
         // 「这一首有多长」：认整首时要用它算上限（`looksLikeSegment`）。
         // 取**别的**歌（下一首）时传它自己的长度（`opts.totalSec`）—— 用这一首的长度会把上限算错。
@@ -892,58 +1175,24 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         if (pl.rememberClipBytes) pl.rememberClipBytes(url, got.bytes);
         mark('ok');
         return 'ok';
-      } catch { /* 取不到：下面统一记 failed */ }
+      } catch (e) {
+        // 404 = 服务端不认这个歌号了 ⇒ 记下来，后面别再追（ADR-0041）。
+        if (e && e.status === 404 && songId) clipGone.add(songId);
+        // 502 = 这一段**切不出来**（"文件读不到，或者不是音频"，`server/clip.mjs` 的 cutClip）：
+        // 这是那个文件自己的性质（DAV 上读不到 / 压根没音频帧），多半不是一时的抖动 ——
+        // 同一首的每一段再问一次还是 502（ADR-0048）⇒ 记下来，后面的段不再发请求。
+        // 别再按 PIPE_MAX_TRIES 把每一块都等 2 秒重试：那要白占 20 秒网络和服务端的 ffmpeg 名额，
+        // 还会把换歌门拖到 AWAIT_LOAD_MS（8 秒）超时 —— 大家干等，等到还是静音。
+        if (e && e.status === 502 && songId) clipDead.add(songId);
+        /* 取不到：下面统一记 failed */
+      }
       mark('failed');
       return 'failed';
     })();
     return entry.promise;
   }
 
-  // 本段开始了 ⇒ 立刻去取下一段（服务端早把起点定好了，客户端只管去取）。
-  // 不是片段模式（整首放）不用预取：整首本来就在下，没有「下一段」这回事。
-  // **返回一个 Promise**：调用方拿它排下一件事（副歌片段必须排在下一段之后，ADR-0010 的串行）。
-  function startNextSegmentPrefetch(s) {
-    const pl = player();
-    if (!pl || !pl.clip) return Promise.resolve();      // 整首模式没有「下一段」这回事
-    const win = nextSegmentWindow(s);
-    if (!win || !s.songId) return Promise.resolve();
-    // 等这一首的「当前片段」落定再取下一段（ADR-0005 的下载顺序：当前 → 预取 → 副歌；
-    // 降级服务器（切不了）时两条路同时打过去 ⇒ 整首会被下两遍）。
-    const p = currentFetch.catch(() => {}).then(() => prefetchSegmentFor(s, s.songId, win, segKey(s.songId, win)));
-    lastNextSegmentP = p;
-    return p;
-  }
 
-  /* ================= 下一首的片段：趁还在这一首里就取（ADR-0011） ================= */
-  // 服务端把下一首的**段起点**定好了就下发（`nextSongStartAt` / `nextSongNextStartAt`，
-  // 它是唯一定义起点的人，ADR-0001）⇒ 客户端趁这一首还在播，就把下一首的片段取回来。
-  // 换歌那一刻直接出声（不用现取：现取要等服务端现切，弱网下 1~3 秒 ⇒ 开播那一刻是空的）。
-  // 下一首的两段都取：第一段（换歌就播）、第二段（开播 20 秒后换段）。
-  // 幂等：`segPrefetches` 按「歌号 + 起点 + 时长」去重 ⇒ 快照每 400ms 来一份也不会取两遍。
-  // 排在**这一首自己的**片段之后（ADR-0010 的顺序契约）：这一首的更要紧（20 秒后就用）。
-  function prefetchNextSongSegment(s) {
-    const pl = player();
-    if (!pl || !pl.clip) return;
-    if (!s || !s.nextSongId) return;
-    const total = Math.round(Number(s.nextSongDuration) || 0);
-    const first = Number(s.nextSongStartAt);
-    if (!isFinite(first) || first <= 0) return;      // 服务端还没定下一首的起点（等它的歌长）
-    const win = segmentWindow(first, s.soloDur || 1);
-    const key = segKey(s.nextSongId, win);
-    if (segPrefetches.has(key)) return;             // 在取 / 取过了
-    // 等这一首自己的「下一段」取完再取下一首的（顺序契约：当前歌的先）
-    const p = lastNextSegmentP.catch(() => {}).then(() => prefetchSegmentFor(s, s.nextSongId, win, key, { totalSec: total }));
-    lastNextSegmentP = p;
-    // 第二段：接着第一段取（它 20 秒后才用得上，别跟第一段抢带宽）
-    const second = Number(s.nextSongNextStartAt);
-    if (isFinite(second) && second > 0) {
-      const win2 = segmentWindow(second, s.soloDur || 1);
-      const key2 = segKey(s.nextSongId, win2);
-      if (!segPrefetches.has(key2)) {
-        lastNextSegmentP = p.then(() => prefetchSegmentFor(s, s.nextSongId, win2, key2, { totalSec: total })).catch(() => {});
-      }
-    }
-  }
 
   // 切段前 3 秒还没取到 ⇒ 再试一次（只试一次；还不成就在到点时跳过这一段）。
   // 参数是「本段开始时看到的那份快照」：下一段的起点和切段时刻都从它算
@@ -1011,8 +1260,14 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
         // 以及「服务端把整首代理过来了」（`serverCanClip === false`：学到的事实）。
         // 「问不到」（超时 / 网络坏 / 500）是**不知道** ⇒ 乐观按片段装：切不出来由既有的
         // 502 → 整首降级兜住（`js/player.js` 对 mediaErr 真 reject ⇒ setExternalSong 抛 ⇒ 下面 catch 里改放整首）。
-        if (!s.songId || (plan && plan.clip === false) || serverCanClip === false || clipFallback.has(s.songId)) {
-          // 降级一：这一首明确切不了（没歌号 / 服务端没 ffmpeg）→ 整首放
+        // 服务端**不认**这个歌号了（前面那一发已经 404）⇒ 这一首没法放：
+        // 整首用的是同一个号，必然也 404 ⇒ 别回落、也别再发请求（ADR-0041）。
+        if (s.songId && clipGone.has(s.songId)) {
+          console.info('[clip] 服务端不认这个歌号了，这一首没法放：', s.songId);
+          return;
+        }
+        if (!s.songId || (plan && plan.clip === false) || serverCanClip === false || clipFallback.has(s.songId) || clipDead.has(s.songId)) {
+          // 降级一：这一首明确切不了（没歌号 / 服务端没 ffmpeg / 已经证实切不出来）→ 整首放
           // 为什么退回整首，写在同一行里（grep '[clip] 退回整首' 就能分清是哪一种）
           console.info('[clip] 退回整首：', s.songId, wholeFallbackWhy(plan, s.songId));
           await pl.setExternalSong(song, { whole: true });
@@ -1044,13 +1299,24 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
               await pl.setExternalSong({ ...song, total: knownTotal, src: url }, { clip: win });
             }
           } catch (e) {
+            // 404 = 服务端**不认这个歌号**了（那个号被退回曲库、或房间已经不在）：
+            // 整首也是同一个号 ⇒ 回落整首必然也 404 ⇒ 别回落、也别重试（ADR-0041）。
+            if (e && e.status === 404) {
+              console.info('[clip] 服务端不认这个歌号了，不回落整首：', s.songId);
+              if (s.songId) clipGone.add(s.songId);
+              return;
+            }
             // 降级二：这一段切不出来（400 / 502）→ 回落整首，**只回落这一次**
+            // 502 还多一层意思：那个文件自己就切不出来（ADR-0048）⇒ 记下来，同一首的其他段不用再试。
+            if (e && e.status === 502 && s.songId) clipDead.add(s.songId);
             console.info('[clip] 这一段切不出来，改放整首：', s.songId, String((e && e.message) || e));
             clipFallback.add(s.songId);
             await pl.setExternalSong(song, { whole: true });
           }
         }
-      } finally { if (preloadPendingId === s.songId) preloadPendingId = ''; }
+      } finally {
+        if (preloadPendingId === s.songId) preloadPendingId = '';
+      }
     },
     // 这一首有多长（0 = 不知道）：
     // 片段模式：整首长度服务端已经知道（?info=1 的 total）——**立刻返回，不等网络**
@@ -1094,7 +1360,7 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     onDuration: (known, s) => { els.durBadge.textContent = fmtTime(known); reportDur(known, s); },
     onReady: async (s) => {
       audioReadyFor = s.songId;
-      reportLoaded(s.songId, 'cur');
+      reportLoaded(s.songId, 'seg1');
       const pl = player();
       const c = chorus();
       // 片段模式：副歌起点由服务端算（?info=1 的 chorusAt → 既有 /chorus 通道），
@@ -1124,8 +1390,11 @@ export function createSongRuntime({ mode = 'solo', els, hooks = {} } = {}) {
     // 这一首是不是「问过、没问到」（unknown）：问过没问到的那份 plan（{ clip:null, failed:true, why }），
     // 不是 unknown 就 null。副歌那一步靠它决定**要不要空等**（`js/room-page/chorus.mjs`）。
     clipUnknownFor: (songId) => { syncClipRoom(); return clipUnknown.get(songId) || null; },
-    get preloadPendingId() { return preloadPendingId; },
-    get audioReadyFor() { return audioReadyFor; },
-    get nextAudioReadyFor() { return nextAudioReadyFor; },
+    // 两条资源流水线（ADR-0039）的状态：每条 = { songId, step（下一块是第几块）, busy, tries }。
+    // 'step' 走完 PIPE_PARTS 就是取完了；某一块取不到会重试（PIPE_MAX_TRIES 次）再跳过。
+    get pipeStatus() {
+      const brief = (st) => (st ? { songId: st.songId, step: st.step, part: PIPE_PARTS[st.step] || null, busy: !!st.busy } : null);
+      return { cur: brief(pipes.cur), next: brief(pipes.next) };
+    },
   };
 }

@@ -11,7 +11,7 @@
 // 收敛的是「调用点数量」，不是写盘内容：原来会写盘的每一支，收敛后仍然写盘一次。
 // 本模块顶层零副作用、零模块级可变状态：有状态的东西（落盘 / 广播 / 快照 / 域函数）一律经 ctx 拿；
 // 纯 helper（addLog / roundWaiters）直接从 js/room/state.mjs import。
-import { addLog, roundWaiters, other } from './state.mjs';
+import { addLog, roundWaiters, other, clearParts, hasPart, markPart } from './state.mjs';
 import { PLAY_GAP_MS, REPLAY_LEAD_MS, REPLAY_LOCK_MS, CLAIM_MS } from '../room-protocol.mjs';
 
 export function createReadyActions(ctx) {
@@ -20,30 +20,42 @@ export function createReadyActions(ctx) {
   return { loaded, replay, giveup, claim, cancelCountdown };
 }
 
-// 客户端说「这一首的音频我加载好了」—— 在线的人都加载完才许进下一首。
+// 客户端说「这一块加载好了」—— 一块一块地报（ADR-0039）。
+// body: { song?, part? }；part ∈ seg1 / seg2 / seg3 / chorus（没带 part 的老客户端当成 seg1）。
+// **四块都记**：房间存的是「每个人哪些块到手了」⇒ 随时说得清每个人走到哪一步（快照里的
+// `parts` / `nextParts`）。但**只有第 1 段喂门**：门等的是「第 1 段在手里」
+// （换歌那一刻要播的就是它，开播那一刻也是它）；其余几段 20 秒后才用得上。
 async function loaded(ctx, room, msg) {
   const { player, body } = msg;
   if (!player) return { status: 400, body: { error: '你不在这个房间里' }, changed: false };
   // 3c-4：changed = 这一支原来有没有落盘（原来最多 save+broadcast 三次，现在 router 落盘一次）
   let changed = false;
-  // 带上 song 时是按「哪一首」记的：正是下一首就记进 nextLoaded（副歌里预取完就该报）
+  // 这一块是第几块（ADR-0039）：缺省 = 第 1 段（老口径）
+  const part = (typeof body?.part === 'string' && body.part) ? body.part : 'seg1';
+  // 带上 song 时是按「哪一首」记的：正是下一首就记进 nextLoadedParts（副歌里预取完就该报）
   const sid = body?.song || '';
-  if (sid && room.nextSongId && sid === room.nextSongId) {
-    if (!room.nextLoaded.has(player.id)) {
-      room.nextLoaded.add(player.id);
-      changed = true;
-    }
-  } else if (!sid || !room.songId || sid === room.songId) {
+  const isNext = !!(sid && room.nextSongId && sid === room.nextSongId);
+  const isCur = !sid || !room.songId || sid === room.songId;
+  if (isNext) {
+    // 下一首：四块都记（门只看 seg1 —— 换歌那一刻要播的是它的第 1 段）。
+    // **只有第 1 段触发落盘与广播**（ADR-0040）：其余三块记在房间里，等下一次广播自然带上
+    //（客户端根本不显示这份进度 ⇒ 揭底那一轮每人 4 次落盘 + 4 次广播全是白花钱）。
+    const isNew = markPart(room, 'next', player.id, part);
+    return { status: 200, body: { ok: true }, changed: isNew && part === 'seg1' };
+  }
+  if (!isCur) {
+    // 歌号对不上（换歌那一拍的旧歌号，BL-20）：照旧收下但不记账。
+    return { status: 200, body: { ok: true }, changed: false };
+  }
+  {
     // 这一轮**该等的人**：开播那一刻在房里、在线的人（ADR-0018）。
     // 中途加入的人不在其中 —— 他不欠这一轮的账：他到了也不许把整轮倒计时推回起点。
     const waiters = roundWaiters(room);
-    const wasAll = waiters.length > 0 && waiters.every((p) => room.loaded.has(p.id));
-    if (!room.loaded.has(player.id)) {
-      room.loaded.add(player.id);
-      changed = true;
-    }
+    const wasAll = waiters.length > 0 && waiters.every((p) => hasPart(room, 'cur', p.id, 'seg1'));
+    // **只有第 1 段触发落盘与广播**（ADR-0040）：其余块静默记账（房间里记着，等下次广播带上）
+    if (markPart(room, 'cur', player.id, part) && part === 'seg1') changed = true;
     // 慢网兜底：等超时已经把这一轮开起来了，音频才刚到位 —— 把起算点挪到现在，
-    // 不然玩家对着「正在加载中」的这段时间，本轮倒计时已经在空跑了。
+    // 不然这一段时间本轮倒计时已经在空跑了。
     // 判据不是「开了多久」（以前写死 30 秒，音频要一分多钟才下来时就不补了，
     // 玩家看到的是遮罩一收、计时器只剩半分钟），而是「这一轮谁都还没动过」：
     // 没人猜对、没人放弃，就还能整轮重来一次。
@@ -51,7 +63,7 @@ async function loaded(ctx, room, msg) {
     // 兜底开赛时房间在等的是开播那一刻在线的那批人；中途加入的人到了不算数
     // —— 否则新玩家一进门就把这一轮推回 60 秒，所有人陪他重来一遍（ADR-0018）。
     const untouched = room.soloCorrect.length === 0 && room.giveUps.size === 0;
-    const nowAll = waiters.length > 0 && waiters.every((p) => room.loaded.has(p.id));
+    const nowAll = waiters.length > 0 && waiters.every((p) => hasPart(room, 'cur', p.id, 'seg1'));
     if (!wasAll && nowAll && room.mode === 'solo' && room.phase === 'guessing'
         && untouched && room.guessStartAt && Date.now() < (room.guessDeadline || 0)) {
       const at = Date.now() + PLAY_GAP_MS;
@@ -195,7 +207,7 @@ async function cancelCountdown(ctx, room, msg) {
     room.segmentIndex = 0;
     room.nextStartAt = null;   // 下一段还没定（ADR-0001：没有下一段）
     room.ready.delete(pid);
-    room.loaded.clear();
+    clearParts(room, 'cur');
     room.songId = null;
     room.songTitle = '';
     room.songArtist = '';

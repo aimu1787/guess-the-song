@@ -89,6 +89,11 @@ function mkRes() {
   return out;
 }
 
+// 凭据（ADR-0030）：服务端只认凭据认人 ⇒ 从房里那个座位上取一张
+function secretOf(roomStore, roomId, pid) {
+  return roomStore.rooms.get(roomId)?.players.get(pid)?.secret || '';
+}
+
 async function call(router, method, path, body, headers = {}) {
   const res = mkRes();
   const req = Readable.from([body === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(body))]);
@@ -159,7 +164,7 @@ describe('GTS-22 · 纠错面', () => {
     // 大厅阶段：还没有副歌 ⇒ 不收
     const lobby = await call(router, 'POST', '/api/corrections', {
       roomId, pid: pidA, songKey: roomStore.rooms.get(roomId).songKey, fields: { title: '错了' },
-    });
+    }, { 'x-player-secret': secretOf(roomStore, roomId, pidA) });
     assert.equal(lobby.status, 409);
     assert.equal(lobby.body.error, '只有副歌阶段才能报错');
 
@@ -175,7 +180,7 @@ describe('GTS-22 · 纠错面', () => {
       roomId: '没有这个房间', pid: pidA, fields: { title: '错了' },
     });
     assert.equal(gone.status, 404);
-    assert.equal(gone.body.error, '房间不存在（可能服务重启了）');
+    assert.equal(gone.body.error, '房间不存在');
   });
 
   test('房间客人报：副歌阶段、就是这一首 ⇒ 收进表里，房间里多一行日志（不带歌名）', async () => {
@@ -185,22 +190,24 @@ describe('GTS-22 · 纠错面', () => {
     const pidA = created.body.pid;
     const joined = await call(router, 'POST', `/api/room/${roomId}/join`, { name: '乙' }, { 'x-player-id': pidA });
     const pidB = joined.body.pid;
+    const secA = secretOf(roomStore, roomId, pidA);
+    const secB = joined.body.secret;
 
-    await call(router, 'POST', `/api/room/${roomId}/ready`, { ready: true }, { 'x-player-id': pidB });
+    await call(router, 'POST', `/api/room/${roomId}/ready`, { ready: true }, { 'x-player-secret': secB });
     advance(COUNTDOWN_MS + 10);
     await roomStore.tick();
-    await call(router, 'POST', `/api/room/${roomId}/loaded`, {}, { 'x-player-id': pidA });
-    await call(router, 'POST', `/api/room/${roomId}/loaded`, {}, { 'x-player-id': pidB });
+    await call(router, 'POST', `/api/room/${roomId}/loaded`, {}, { 'x-player-secret': secA });
+    await call(router, 'POST', `/api/room/${roomId}/loaded`, {}, { 'x-player-secret': secB });
     await roomStore.tick();
-    await call(router, 'POST', `/api/room/${roomId}/guess`, { text: '测试歌' }, { 'x-player-id': pidA });
-    await call(router, 'POST', `/api/room/${roomId}/guess`, { text: '测试歌' }, { 'x-player-id': pidB });
+    await call(router, 'POST', `/api/room/${roomId}/guess`, { text: '测试歌' }, { 'x-player-secret': secA });
+    await call(router, 'POST', `/api/room/${roomId}/guess`, { text: '测试歌' }, { 'x-player-secret': secB });
     const room = roomStore.rooms.get(roomId);
     assert.equal(room.phase, 'chorus', '该进副歌了');
 
     const before = room.log.length;
     const res = await call(router, 'POST', '/api/corrections', {
       roomId, pid: pidA, songKey: room.songKey, fields: { artist: '歌手是另一个人' },
-    }, { 'x-player-id': pidA });
+    }, { 'x-player-secret': secA });
     assert.equal(res.status, 200);
     assert.equal(res.body.ok, true);
 
@@ -221,7 +228,7 @@ describe('GTS-22 · 纠错面', () => {
     // 不是这一首了 ⇒ 不收
     const stale = await call(router, 'POST', '/api/corrections', {
       roomId, pid: pidA, songKey: '别的歌的键', fields: { artist: '错了' },
-    }, { 'x-player-id': pidA });
+    }, { 'x-player-secret': secA });
     assert.equal(stale.status, 409);
     assert.equal(stale.body.error, '这一首已经换掉了');
   });

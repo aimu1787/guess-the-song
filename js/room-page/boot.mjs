@@ -29,12 +29,11 @@ import { $ } from './dom.mjs';
 import { collectSoloEls, collectBidEls } from './els.mjs';
 import { createRoomPage } from './page.mjs';
 import { clockSkewOf } from './clock.mjs';
-import { ssGet, ssSet, SS_ROOM, SS_PID, SS_SIDE, LS_NAME, LS_GUIDE_SEEN } from './storage.mjs';
+import { ssGet, ssSet, SS_ROOM, SS_PID, SS_SIDE, SS_SECRET, LS_NAME, LS_GUIDE_SEEN } from './storage.mjs';
 import { createToast } from './toast.mjs';
 import { renderChat as renderChatShared } from './chat.mjs';
 import { createCountdown } from './countdown.mjs';
-import { waitCanPlay as waitCanPlayShared, myNextReady as myNextReadyShared,
-         myAudioReadyFor as myAudioReadyForShared } from './audio-ready.mjs';
+import { waitCanPlay as waitCanPlayShared } from './audio-ready.mjs';
 import { createLog } from './log.mjs';
 import { createSoloGate, createBidGate } from './gate.mjs';
 import { createBidExtra, soloSide as soloSideShared } from './extra.mjs';
@@ -73,24 +72,18 @@ function createDavEnv(els) {
   return { env, isConfigured: () => configured, load };
 }
 
-/* 每一拍（250ms）要刷的计数遮罩：它还要问「这首歌 / 下一首准备好了没」——
- * 那是播放层的事（游标在 songRuntime 的闭包里），所以问 songRuntime，不在页面里再抄一遍。 */
-function createCountVeilUpdater({ els, sfx, countdown, getSong, audio }) {
-  return (s) => countdown.updateCountVeil(s, {
-    els, sfx,
-    isAudioReadyFor: (st) => myAudioReadyForShared(st, {
-      readyFor: getSong().audioReadyFor, preloadPendingId: getSong().preloadPendingId, audio,
-    }),
-    isNextReady: (st) => myNextReadyShared(st, { nextReadyFor: getSong().nextAudioReadyFor }),
-  });
+/* 每一拍（250ms）要刷的计数遮罩。
+ * 这层只数倒计时了（ADR-0037）：加载中不再问「准备好了没」，所以不用再问 songRuntime。 */
+function createCountVeilUpdater({ els, sfx, countdown }) {
+  return (s) => countdown.updateCountVeil(s, { els, sfx });
 }
 
 /* 两页共用的那组能力（wiring.mjs 要的那 20 件）：真身直接递进去，
  * 页面那边不再留同名转发（以前是 48 个一行薄包装）。 */
 function createWiringHooks({ els, page, arena, chorus, toast, sfx, renderChat,
-                             getRoomId, getPid, getPlayer, setSettleStopped }) {
+                             getRoomId, getPid, getPlayer, setSettleStopped, getSecret }) {
   // 报错弹窗（ADR-0022）：副歌阶段才开得了
-  const roomCorrection = createRoomCorrection({ els, page, toast, getRoomId, getPid });
+  const roomCorrection = createRoomCorrection({ els, page, toast, getRoomId, getPid, getSecret });
   return {
     api: page.api,
     setStatus: page.setStatus,
@@ -105,6 +98,8 @@ function createWiringHooks({ els, page, arena, chorus, toast, sfx, renderChat,
     openCorrection: roomCorrection.openCorrection,
     syncToastBottom: () => toast.syncToastBottom({ els }),
     pushLocalLine: (text, cls) => toast.pushLocalLine(text, cls),
+    // 服务端说这句话被脱敏了（命中歌名）⇒ 给写的人自己弹一句提示（ADR-0026）
+    showToast: (text, tone) => toast.showToast(text, { els, tone }),
     renderChat,
     getRoomId,
     getPid,
@@ -186,16 +181,16 @@ function fillTempoOptions(select) {
  * 房间状态一个字都不动 —— 报错**不是**房间动作（22 个 msg.action 的字面值集合是冻结的），
  * 走的是单独的 HTTP 路由。
  */
-function createRoomCorrection({ els, page, toast, getRoomId, getPid }) {
+function createRoomCorrection({ els, page, toast, getRoomId, getPid, getSecret }) {
   const dialog = createCorrectionDialog({
     onSubmit: async (fields) => {
       const st = page.state;
       const res = await fetch('/api/corrections', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'x-player-id': getPid() },
+        // 房里那支按**凭据**认人（ADR-0030）：不再送 pid（谁都能抄）
+        headers: { 'content-type': 'application/json', 'x-player-id': getPid(), 'x-player-secret': getSecret() },
         body: JSON.stringify({
           roomId: getRoomId(),
-          pid: getPid(),
           // 带上这一首的键：服务端要核「报的还是不是这一首」（中途换歌就拒了）
           songKey: st ? (st.songKey || '') : '',
           fields
@@ -220,6 +215,13 @@ function createRoomCorrection({ els, page, toast, getRoomId, getPid }) {
 /* 装配顺序（SPEC 2e 钉死的）：共用小件 → page → gate / extra → song → chorus → arena
  * → bindEvents(...) → player.bind() → startTick() → davEnvReady 链。
  * 两页的差别从入参递进去（共享模块里不许出现 if (mode === 'bid')）。 */
+// 服务端说「你走了」时，建房页上写一句为什么（ADR-0035）：
+// timeout = 30 秒没表态，系统替他按「离开房间」；moved = 被移出房间。
+function leftMessage(reason) {
+  if (reason === 'timeout') return '30 秒没选，已自动离开房间';
+  return '这一局重新开始了，你被移出了房间';
+}
+
 export function bootSolo({ createPlayer } = {}) {
   if (typeof createPlayer !== 'function') {
     throw new Error('bootSolo: 页面要把 createPlayer 递进来（js/player.js 在禁改区，js/room-page/** 不依赖它）');
@@ -260,10 +262,14 @@ export function bootSolo({ createPlayer } = {}) {
   // 建房页：带 ?room= 进来是加入别人的房间，不带才是建房（这条差别走 view.onCreate）
   const urlRoom = new URLSearchParams(location.search).get('room');
   const urlDebug = new URLSearchParams(location.search).get('debug') === '1';
+  // 凭据作废被赶回来时带这个标记（ADR-0030）：建房页上写一句「身份失效了」
+  const urlExpired = new URLSearchParams(location.search).get('expired') === '1';
+  // 被服务端请出房间时带这个标记（ADR-0035）：moved = 被移出房间，timeout = 30 秒没选
+  const urlLeft = new URLSearchParams(location.search).get('left') || '';
 
   // 建房页的「猜歌时长」下拉：选项按服务端的档位表填（秒数只存一份，在 room-protocol.mjs）
   fillTempoOptions(els.soloTempo);
-  // 「练习模式」按钮的小字是写死的一句（一个人 · 不限制歌曲数）：练习房也是一局，
+  // 「练习模式」按钮的小字是写死的一句（一个人 · 不限歌曲数）：练习房也是一局，
   // 时长跟上面那个下拉走，所以这儿不再写秒数（ADR-0023）。
 
   // 曲库配置：先问服务端，问完再画建房页（见 createDavEnv）
@@ -275,7 +281,7 @@ export function bootSolo({ createPlayer } = {}) {
   //     逐句抄进聊天，结果是同一个猜歌结果记两遍（提交时一次、状态行又一次）。
   const renderChat = (s) => renderChatShared(s, { els, pid, withSide: false, toast });
   const playLogSfx = (s) => log.playLogSfx(s, { sfx, pid });
-  const updateCountVeil = createCountVeilUpdater({ els, sfx, countdown, getSong: () => songRuntime, audio });
+  const updateCountVeil = createCountVeilUpdater({ els, sfx, countdown });
 
   /* ---- 与房间通信：真身在 js/room-page/page.mjs（阶段 2a 建） ----
    * 服务层（HTTP + SSE）与状态容器都在那边；这里只留「这个页面怎么接上它」：
@@ -288,9 +294,19 @@ export function bootSolo({ createPlayer } = {}) {
       getPid: () => pid,
       getRoomId: () => roomId,
       homeHref: './solo',
-      setIdentity: (id, myPid) => { roomId = id; pid = myPid; ssSet(SS_ROOM, id); ssSet(SS_PID, myPid); },
+      setIdentity: (id, myPid, secret) => { roomId = id; pid = myPid; ssSet(SS_ROOM, id); ssSet(SS_PID, myPid); ssSet(SS_SECRET, secret || null); },
       clearIdentity: () => { roomId = null; pid = null; },
-      clearKeys: () => { ssSet(SS_ROOM, null); ssSet(SS_PID, null); },
+      clearKeys: () => { ssSet(SS_ROOM, null); ssSet(SS_PID, null); ssSet(SS_SECRET, null); },
+      // 凭据作废（ADR-0030）：座位已经不是我的了 ⇒ 回建房页，提示重新进房
+      onCredentialLost: () => {
+        const back = urlRoom || roomId || '';
+        location.replace(back ? `./solo?room=${back}&expired=1` : './solo?expired=1');
+      },
+      // 服务端把我请出去了（ADR-0035）：回建房页，写一句为什么走的
+      onLeft: (reason) => {
+        const back = urlRoom || roomId || '';
+        location.replace(back ? `./solo?room=${back}&left=${reason || 'moved'}` : `./solo?left=${reason || 'moved'}`);
+      },
       onEnterRoom: () => {
         els.create.hidden = true;
         // 窄屏进房间：聊天框和分数榜都先收起来，把中间的操作区让出来（宽屏保持展开的侧栏）
@@ -303,8 +319,8 @@ export function bootSolo({ createPlayer } = {}) {
         setTimeout(() => arena.checkDav(true), 250);
         history.replaceState(null, '', `${location.pathname}?room=${id}`);
       },
-      onRejoin: (r, room) => page.enterRoom(r.roomId || room, r.pid, r.state),
-      onQuitGone: () => { ssSet(SS_ROOM, null); ssSet(SS_PID, null); location.href = './solo'; },
+      onRejoin: (r, room) => page.enterRoom(r.roomId || room, r.pid, r.state, r.secret),
+      onQuitGone: () => { ssSet(SS_ROOM, null); ssSet(SS_PID, null); ssSet(SS_SECRET, null); location.href = './solo'; },
       getMyRematchVote: () => myRematchVote,
       isInRoom: (s) => soloSideShared(s).members.some((m) => m.id === pid),
       updateCountVeil,
@@ -429,7 +445,7 @@ export function bootSolo({ createPlayer } = {}) {
 
   // 副歌里的「暂停 / 继续」：只作用在本机（各人想停就停，互不影响）
   let chorusPaused = false;
-  // 在结算里点了「再来一局」/「退出比赛」：副歌不再响，看门狗也别把它拉起来
+  // 在结算里点了「再来一局」/「离开房间」：副歌不再响，看门狗也别把它拉起来
   let settleStopped = false;
 
   /* ---- 竞技面板：真身在 js/room-page/arena.mjs（阶段 2c 抽出来的） ----
@@ -475,6 +491,7 @@ export function bootSolo({ createPlayer } = {}) {
     getPid: () => pid,
     getPlayer: () => player,
     setSettleStopped: (v) => { settleStopped = v; },
+    getSecret: () => ssGet(SS_SECRET) || '',
   });
   bindEvents({
     els,
@@ -516,6 +533,8 @@ export function bootSolo({ createPlayer } = {}) {
     .then((ok) => {
       if (ok) return;
       gate.openGate();
+      if (urlExpired) gate.gateErr('身份失效了，请重新进房间');
+      if (urlLeft) gate.gateErr(leftMessage(urlLeft));
     });
 }
 
@@ -562,6 +581,10 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
   // ?debug=1：给自测用的房间开调试钩子（提前结束倒计时之类的），正常房间别开
   const urlRoom = new URLSearchParams(location.search).get('room');
   const urlDebug = new URLSearchParams(location.search).get('debug') === '1';
+  // 凭据作废被赶回来时带这个标记（ADR-0030）：建房页上写一句「身份失效了」
+  const urlExpired = new URLSearchParams(location.search).get('expired') === '1';
+  // 被服务端请出房间时带这个标记（ADR-0035）：moved = 被移出房间，timeout = 30 秒没选
+  const urlLeft = new URLSearchParams(location.search).get('left') || '';
 
   // 曲库配置：先问服务端，问完再画建房页（见 createDavEnv）
   const dav = createDavEnv(els);
@@ -569,13 +592,13 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
   // 这三个适配闭包要递本页状态（我是谁 / 面板开着没有），所以留在这一页的装配里
   const renderChat = (s) => renderChatShared(s, { els, pid, withSide: true, toast });
   const playLogSfx = (s) => log.playLogSfx(s, { sfx, pid });
-  const updateCountVeil = createCountVeilUpdater({ els, sfx, countdown, getSong: () => songRuntime, audio });
+  const updateCountVeil = createCountVeilUpdater({ els, sfx, countdown });
 
   // 进房间：队伍以服务端给的为准（本地记的那支只是兜底）
-  const enterRoom = (id, myPid, side, state) => {
+  const enterRoom = (id, myPid, side, state, secret) => {
     mySide = side;
     ssSet(SS_SIDE, side);
-    page.enterRoom(id, myPid, state);
+    page.enterRoom(id, myPid, state, secret);
   };
 
   /* ---- 与房间通信：真身在 js/room-page/page.mjs（阶段 2a 建） ---- */
@@ -586,9 +609,19 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
       getPid: () => pid,
       getRoomId: () => roomId,
       homeHref: './bid',
-      setIdentity: (id, myPid) => { roomId = id; pid = myPid; ssSet(SS_ROOM, id); ssSet(SS_PID, myPid); },
+      setIdentity: (id, myPid, secret) => { roomId = id; pid = myPid; ssSet(SS_ROOM, id); ssSet(SS_PID, myPid); ssSet(SS_SECRET, secret || null); },
       clearIdentity: () => { roomId = null; pid = null; },
-      clearKeys: () => { ssSet(SS_ROOM, null); ssSet(SS_PID, null); ssSet(SS_SIDE, null); },
+      clearKeys: () => { ssSet(SS_ROOM, null); ssSet(SS_PID, null); ssSet(SS_SIDE, null); ssSet(SS_SECRET, null); },
+      // 凭据作废（ADR-0030）：座位已经不是我的了 ⇒ 回建房页，提示重新进房
+      onCredentialLost: () => {
+        const back = urlRoom || roomId || '';
+        location.replace(back ? `./bid?room=${back}&expired=1` : './bid?expired=1');
+      },
+      // 服务端把我请出去了（ADR-0035）：回建房页，写一句为什么走的
+      onLeft: (reason) => {
+        const back = urlRoom || roomId || '';
+        location.replace(back ? `./bid?room=${back}&left=${reason || 'moved'}` : `./bid?left=${reason || 'moved'}`);
+      },
       onEnterRoom: () => {
         els.create.hidden = true;
         // 人数轮询是建房页的事，进了房间就停（定时器住在 gate 实例的闭包里）
@@ -610,10 +643,10 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
         for (const t of ['red', 'blue']) {
           if ((st0.sides[t].members || []).some((m) => m.id === r.pid)) { side = t; break; }
         }
-        enterRoom(r.roomId || room, r.pid, side, st0);
+        enterRoom(r.roomId || room, r.pid, side, st0, r.secret);
       },
       onQuitGone: () => {
-        ssSet(SS_ROOM, ''); ssSet(SS_PID, ''); ssSet(SS_SIDE, '');
+        ssSet(SS_ROOM, ''); ssSet(SS_PID, ''); ssSet(SS_SIDE, ''); ssSet(SS_SECRET, '');
         location.href = './bid';
       },
       onStream: (es) => { window.__es = es; },
@@ -777,7 +810,7 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
 
   // 副歌里的「暂停 / 继续」：只作用在本机（各人想停就停，互不影响）
   let chorusPaused = false;
-  // 在结算里点了「再来一局」/「退出比赛」：副歌不再响，看门狗也别把它拉起来
+  // 在结算里点了「再来一局」/「离开房间」：副歌不再响，看门狗也别把它拉起来
   let settleStopped = false;
 
   /* ---- 竞技面板：真身在 js/room-page/arena.mjs（阶段 2c 抽出来的） ----
@@ -845,6 +878,7 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
     getPid: () => pid,
     getPlayer: () => player,
     setSettleStopped: (v) => { settleStopped = v; },
+    getSecret: () => ssGet(SS_SECRET) || '',
   });
   bindEvents({
     els,
@@ -887,6 +921,8 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
     .then((ok) => {
       if (ok) return;
       gate.openGate();
+      if (urlExpired) gate.gateErr('身份失效了，请重新进房间');
+      if (urlLeft) gate.gateErr(leftMessage(urlLeft));
       if (urlRoom) {
         const savedName = lsGet(LS_NAME) || '';
         els.nameInput.value = savedName;

@@ -13,7 +13,7 @@
 //
 // 本模块顶层零副作用：只定义函数，不 spawn、不读文件（一切发生在显式调用时）。
 import { spawn } from 'node:child_process';
-import { basicAuth, encodeRel } from './dav-proxy.mjs';
+import { basicAuth, davPathOf } from './dav-proxy.mjs';
 import { cachedTotalFor } from './clip.mjs';
 
 // 探测的超时：DAV 卡住时不能把开局拖住（超过这个数就当「不知道」，退回客户端报歌长的老路）。
@@ -25,7 +25,7 @@ const PROBE_TIMEOUT_MS = 2000;
 // 自签证书的 NAS 不用额外开关：ffprobe 的 -tls_verify 默认就是 false（不校验）。
 export function probeRemoteDuration(ffprobePath, sess, rel, { timeoutMs = PROBE_TIMEOUT_MS } = {}) {
   if (!ffprobePath || !sess || !sess.base || !rel) return Promise.resolve(0);
-  const url = sess.base + encodeRel(rel);
+  const url = sess.base + davPathOf(rel);
   const args = ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=nw=1:nk=1'];
   if (sess.user) args.push('-headers', `Authorization: ${basicAuth(sess.user, sess.pass)}`);
   args.push(url);

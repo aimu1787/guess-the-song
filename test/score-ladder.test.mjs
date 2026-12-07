@@ -38,7 +38,15 @@ function mkRes() {
 
 async function call(store, method, path, body, pid = '') {
   const res = mkRes();
-  const req = { method, headers: pid ? { 'x-player-id': pid } : {} };
+  // 凭据（ADR-0030）：服务端只认凭据认人 ⇒ 从房里那个座位上取一张带上
+  const headers = {};
+  if (pid) {
+    headers['x-player-id'] = pid;
+    const roomId = (/\/api\/room\/([^/]+)/).exec(path)?.[1];
+    const seat = roomId && store.rooms.get(roomId)?.players.get(pid);
+    if (seat?.secret) headers['x-player-secret'] = seat.secret;
+  }
+  const req = { method, headers };
   await store.handle(req, res, new URL(`http://test${path}`), body);
   return res;
 }
@@ -121,7 +129,7 @@ describe('GTS-11 · 分档算法（js/score-ladder.mjs）', () => {
   });
 
   test('用时两头都夹住：负数夹到 0，超时夹到一题的总时长', () => {
-    // 开播前 1 秒（PLAY_GAP_MS 的留白）就答了 ⇒ 不能算出负的用时、更不能多给一档
+    // 开播那一刻之前就答了（单排已改成数完就出声，ADR-0037；拍卖与抢救还留着 PLAY_GAP_MS 的 1 秒留白）⇒ 不能算出负的用时、更不能多给一档
     assert.equal(elapsedOf(1000, 2000, 60000), 0);
     // 超时（或者客户端时钟跑偏）报上来的用时 ⇒ 不许超过一题长度
     assert.equal(elapsedOf(70000, 1000, 60000), 60000);
@@ -237,6 +245,7 @@ describe('GTS-11 · 房间里按用时给分', () => {
       playerScores: new Map([['a', 6], ['b', 6]]),
       solvedCount: new Map([['a', 1], ['b', 1]]),
       playerTimes: new Map([['a', 3000], ['b', 9000]]),
+      leftScores: new Map(),   // 已离场的人留下的分（ADR-0032）——真房间一定有，手造的也得摆上
     };
     const list = standingsOf(room);
     assert.equal(list[0].id, 'a', '同分同首数 ⇒ 总用时短的排前面');

@@ -121,7 +121,7 @@ async function run({ clipFails = false, nextStartAt = 155, serverCanClip = true,
 //   songDuration：服务端已经知道的歌长（0 = 还不知道）
 //   thenStartAt：再来一份「起点定好了」的快照（服务端拿到歌长之后推的那份）
 //   thenGuessing：这题开始了（副歌片段这时才排上队）
-async function runStarting({ startAt = 200, songDuration = 200, thenStartAt = null, thenGuessing = false } = {}) {
+async function runStarting({ startAt = 200, songDuration = 200, thenStartAt = null, thenGuessing = false, chorusAt = null } = {}) {
   const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], api: [] };
 
   globalThis.fetch = async (url) => {
@@ -175,6 +175,8 @@ async function runStarting({ startAt = 200, songDuration = 200, thenStartAt = nu
     phase: 'starting', songId: 's1', id: 'r1',
     startAt, dur: 3, soloDur: 3, songDuration, serverNow: Date.now(),
     segmentIndex: 0, segmentAt: 0, nextSegmentAt: 0, nextStartAt: 77,
+    // 服务端已经知道这一首的副歌起点时（换歌那一刻从缓存里读出来），快照里就带着它
+    ...(chorusAt == null ? {} : { chorusAt }),
   };
   rt.syncPlayback(s, null);
   await settle();
@@ -259,16 +261,20 @@ async function runLocalSwitch({ switchIn = 100 } = {}) {
 }
 
 // ADR-0011：副歌里就把下一首取好。
+// ADR-0034：下一首的**副歌片段**在「进入下一首」之后取（快照里 nextSongAt 非 0）。
 // 副歌阶段的快照：服务端已经把下一首的段起点定好（nextSongStartAt / nextSongNextStartAt），
 // 客户端趁还在副歌里把下一首的片段取回来，换歌那一刻直接出声。
-async function runChorus() {
+//   ready：nextSongAt 非 0（这一首的人都点了「进入下一首」）还是 0（还没人点）
+//   snapshots：喂几份快照（同一首的快照每 400ms 来一份）
+//   serverCanClip：服务端能不能切片（false ⇒ 问回来的 plan.clip 是 false ⇒ 这一首切不了）
+async function runChorus({ ready = true, snapshots = 1, serverCanClip = true, burst = false } = {}) {
   const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], api: [] };
 
   globalThis.fetch = async (url) => {
     const u = String(url);
     log.fetches.push(u);
     if (u.includes('&info=1')) {
-      return { ok: true, json: async () => ({ clip: true, total: 200, chorusAt: 100 }) };
+      return { ok: true, json: async () => ({ clip: serverCanClip, total: 200, chorusAt: 100 }) };
     }
     return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) };
   };
@@ -316,12 +322,20 @@ async function runChorus() {
     dur: 3, soloDur: 3, songDuration: 200, serverNow: now,
     segmentIndex: 2, segmentAt: now - 40000, nextSegmentAt: 0,
     startAt: 44, nextStartAt: null,
-    nextSongId: 's2', nextSongAt: now + 3000,
-    nextSongStartAt: 155, nextSongNextStartAt: 77, nextSongDuration: 200,
+    // nextSongAt：这一首的人都点了「进入下一首」之后，服务端定下换歌的时刻（ADR-0034 的触发点）
+    nextSongId: 's2', nextSongAt: ready ? now + 3000 : 0,
+    nextSongStartAt: 155, nextSongNextStartAt: 77, nextSongThirdStartAt: 33, nextSongDuration: 200,
   };
-  rt.syncPlayback(s, null);
+  // 快照每 400ms 来一份（同一首的快照长得一样）
+  let prev = null;
+  for (let i = 0; i < snapshots; i++) {
+    rt.syncPlayback(s, prev);
+    prev = s;
+    // burst：两份快照挤在一起到（不等上一趟报完）⇒ 用来验「在飞守卫」
+    if (!burst) await settle();
+  }
   await settle();
-  return log;
+  return { log, rt };
 }
 
 describe('GTS-5 · 客户端预取下一段 / 到点没取到就跳过', () => {
@@ -476,7 +490,7 @@ describe('GTS-5 · 客户端预取下一段 / 到点没取到就跳过', () => {
 
 describe('ADR-0011 · 副歌里就把下一首取好', () => {
   test('副歌阶段：下一首的第一段与第二段都被提前取回来（换歌那一刻直接出声）', async () => {
-    const log = await runChorus();
+    const { log } = await runChorus();
 
     // 下一首的第一段（服务端定的起点 155、本段 3 秒）
     assert.ok(
@@ -496,7 +510,7 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
   });
 
   test('副歌阶段：顺手把下一首的信息问出来、歌长报给服务端（服务端据此定起点）', async () => {
-    const log = await runChorus();
+    const { log } = await runChorus();
 
     assert.ok(
       log.fetches.some((u) => u.includes('song=s2') && u.includes('info=1')),
@@ -508,8 +522,8 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
     );
   });
 
-  test('下一首的起点还没定：先不取字节（等服务端定好再取）', async () => {
-    const log = await runChorus();
+  test('下一首的段起点还没定：链条停在第一步（段字节不取，副歌片段也照顺序等着）', async () => {
+    const { log } = await runChorus();
     // 这一份快照里起点是有的；再补一份「起点还没定」的快照
     const rt = createSongRuntime({
       mode: 'solo',
@@ -522,7 +536,8 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
           rememberClipBytes: (url, bytes) => { log.kept.push({ url, bytes }); return true; },
           hasClipBytes: () => false,
         }),
-        getRoomId: () => 'r1', getState: () => ({}), api: async () => {},
+        getRoomId: () => 'r1', getState: () => ({}),
+        api: async (path, body) => { log.api.push({ path, body }); },
         setStatus: () => {}, waitCanPlay: async () => true, getChorus: () => null,
         toast: { showToast: () => {} },
         playbackKey: (s) => `${s.songId}|${s.segmentIndex}|${s.segmentAt}`,
@@ -541,10 +556,166 @@ describe('ADR-0011 · 副歌里就把下一首取好', () => {
     }, null);
     await settle();
 
+    // 段字节：起点没定 ⇒ 不取（ADR-0001：起点是服务端的唯一定义者）
     assert.ok(
-      !log.fetches.some((u) => u.includes('song=s3') && u.includes('t=')),
-      `下一首的起点还没定，不该取它的片段，实际取过：${JSON.stringify(log.fetches)}`,
+      !log.fetches.some((u) => u.includes('song=s3') && u.includes('d=3')),
+      `下一首的段起点还没定，不该取它的段字节，实际取过：${JSON.stringify(log.fetches)}`,
     );
+    // 副歌片段**也不取**：链条是串行的（ADR-0039：第 1 段 → 第 2 段 → 第 3 段 → 副歌）
+    // ⇒ 第 1 段还没定，后面的都还没轮到。
+    assert.ok(
+      !log.fetches.some((u) => u.includes('song=s3') && u.includes('d=46')),
+      `第 1 段还没定，链条不该往后走，实际取过：${JSON.stringify(log.fetches)}`,
+    );
+    // 歌长照报 ⇒ 服务端据此定起点 ⇒ 下一份快照就能开跑
+    assert.ok(
+      log.api.some((c) => c.path.includes('/duration') && c.body && c.body.song === 's3'),
+      `歌长照报（它就是让服务端定起点的那个数），实际：${JSON.stringify(log.api)}`,
+    );
+  });
+});
+
+// 一个猜歌相位的运行时：只看「这一页做了什么」。
+//   clip：问回来的 plan.clip（false = 服务端切不了这一首）
+//   loadFails：这一首装不上（播放器 reject）—— 用来验「预载失败也不许短路」
+function mkGuessRt(log, { clip = true, loadFails = false } = {}) {
+  globalThis.fetch = async (url) => {
+    const u = String(url);
+    log.fetches.push(u);
+    if (u.includes('&info=1')) return { ok: true, json: async () => ({ clip, total: 200, chorusAt: 100 }) };
+    return { ok: true, arrayBuffer: async () => new ArrayBuffer(16) };
+  };
+  const player = {
+    clip: { t: 0, d: 3 },
+    song: { total: 200 },
+    clipSrcFor: (base, t, d) => `${base}${base.includes('?') ? '&' : '?'}t=${t}&d=${d}`,
+    setExternalSong: async () => { if (loadFails) throw new Error('这一段切不出来'); },
+    playSegmentAt: () => {},
+    stopPlayback() {},
+    rememberClipBytes: (url, bytes) => { log.kept.push({ url, bytes }); return true; },
+    hasClipBytes: (url) => log.kept.some((k) => k.url === url),
+    rememberWholeBytes: () => true,
+  };
+  return createSongRuntime({
+    mode: 'solo',
+    els: mkEls(),
+    hooks: {
+      getPlayer: () => player,
+      getRoomId: () => 'r1',
+      getState: () => ({}),
+      api: async () => {},
+      setStatus: () => {},
+      waitCanPlay: async () => true,
+      getChorus: () => null,
+      toast: { showToast: () => {} },
+      playbackKey: (s) => `${s.songId}|${s.segmentIndex}|${s.segmentAt}`,
+      isSameSong: (key, s) => !!key && key.split('|')[0] === s.songId,
+      guessPhases: ['starting', 'guessing'],
+      preloadPhases: ['starting'],
+      clearPhases: [],
+      serverSkew: () => 0,
+      startAtMs: () => 0,
+      segmentAtMs: () => 0,
+    },
+  });
+}
+
+// 猜歌相位的快照：当前片段 44 秒起、下一段 77 秒起、副歌片段 99 秒起（46 秒）
+function guessSnap() {
+  const now = Date.now();
+  return {
+    phase: 'guessing', songId: 's1', id: 'r1',
+    dur: 3, soloDur: 3, songDuration: 200, serverNow: now,
+    segmentIndex: 0, segmentAt: now, nextSegmentAt: now + 20000,
+    startAt: 44, nextStartAt: 77,
+  };
+}
+
+// ADR-0039：下一首的资源**流水线**（揭底就跑，不等那 3 秒倒计时）。
+// ADR-0034（下一首的副歌片段在「进入下一首」之后取）已被 ADR-0039 取代：
+//   下一首的四块资源按同一条顺序取（每取完一块报一声「加载好」），
+//   揭底就开始 ⇒ 不用等「进入下一首」的倒计时，也不用等换歌那一刻。
+describe('ADR-0039 · 下一首的资源流水线（揭底就跑）', () => {
+  test('还没人点「进入下一首」：下一首的资源照取（揭底就跑 —— 不等那 3 秒）', async () => {
+    const { log } = await runChorus({ ready: false });
+
+    // 下一首的三段
+    assert.ok(
+      log.fetches.some((u) => u.includes('song=s2') && u.includes('t=155&d=3')),
+      `下一首的第一段该在揭底后取，实际取过：${JSON.stringify(log.fetches)}`,
+    );
+    assert.ok(
+      log.fetches.some((u) => u.includes('song=s2') && u.includes('t=77&d=3')),
+      `下一首的第二段该也取，实际取过：${JSON.stringify(log.fetches)}`,
+    );
+    assert.ok(
+      log.fetches.some((u) => u.includes('song=s2') && u.includes('t=33&d=3')),
+      `下一首的第三段该也取，实际取过：${JSON.stringify(log.fetches)}`,
+    );
+    // 副歌片段：也照取（ADR-0039 取代 ADR-0034：不再等「进入下一首」的倒计时）
+    assert.ok(
+      log.fetches.some((u) => u.includes('song=s2') && u.includes('t=99&d=46')),
+      `下一首的副歌片段该在揭底后取，实际取过：${JSON.stringify(log.fetches)}`,
+    );
+  });
+
+  test('顺序：第 1 段 → 第 2 段 → 第 3 段 → 副歌；每取完一块报一声「加载好」（带 part）', async () => {
+    // 用「还没人点『进入下一首』」的那一份：没有倒计时里那一声确认 ⇒ 报出来的就是流水线本身
+    const { log } = await runChorus({ ready: false });
+
+    const at = (frag) => log.fetches.findIndex((u) => u.includes(frag));
+    const first = at('song=s2&t=155&d=3');
+    const second = at('song=s2&t=77&d=3');
+    const third = at('song=s2&t=33&d=3');
+    const chorus = at('song=s2&t=99&d=46');
+
+    assert.ok(first >= 0 && second >= 0 && third >= 0 && chorus >= 0, `四块都该被取，实际取过：${JSON.stringify(log.fetches)}`);
+    assert.ok(
+      first < second && second < third && third < chorus,
+      `顺序该是「下一首第一段 → 第二段 → 第三段 → 副歌」，实际：${JSON.stringify(log.fetches)}`,
+    );
+    // 「加载好」带 part，一块一声（服务端换歌的门只认第 1 段）
+    const parts = log.api.filter((c) => c.path.includes('/loaded') && c.body && c.body.song === 's2').map((c) => c.body.part);
+    assert.deepEqual(parts, ['seg1', 'seg2', 'seg3', 'chorus'], `每块该报一声「加载好」，实际：${JSON.stringify(parts)}`);
+  });
+
+  test('同一首只发一次（快照每 400ms 来一份，也不重发）', async () => {
+    const { log } = await runChorus({ snapshots: 3 });
+
+    const n = log.fetches.filter((u) => u.includes('song=s2') && u.includes('t=99&d=46')).length;
+    assert.equal(n, 1, `下一首的副歌片段只该发一次，实际发了 ${n} 次：${JSON.stringify(log.fetches)}`);
+    const parts = log.api.filter((c) => c.path.includes('/loaded') && c.body && c.body.song === 's2').map((c) => c.body.part);
+    assert.deepEqual(parts.filter((p) => p !== 'seg1'), ['seg2', 'seg3', 'chorus'], `流水线该报 seg2 / seg3 / chorus，实际：${JSON.stringify(parts)}`);
+    // 第 1 段只有流水线那一声（换歌倒计时里**不再**多报一声 —— ADR-0039）
+    assert.equal(parts.filter((p) => p === 'seg1').length, 1, `第 1 段只该有流水线那一声，实际：${JSON.stringify(parts)}`);
+  });
+
+  test('预载失败也不许短路：下一段与副歌片段照排', async () => {
+    const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], api: [] };
+    const rt = mkGuessRt(log, { loadFails: true });
+    rt.syncPlayback(guessSnap(), null);
+    await settle();
+    rt.roomAudio.reset();     // 别让「过一会儿再试一次」的定时器把测试拖住
+
+    assert.ok(
+      log.fetches.some((u) => u.includes('t=77&d=3')),
+      `预载失败也不许把下一段的预取一起带走，实际取过：${JSON.stringify(log.fetches)}`,
+    );
+    assert.ok(
+      log.fetches.some((u) => u.includes('t=99&d=46')),
+      `预载失败也不许把副歌片段的预取一起带走，实际取过：${JSON.stringify(log.fetches)}`,
+    );
+  });
+
+  test('「没取到」不许当成「取到了」（取不到的那块不报「加载好」）', async () => {
+    const log = { fetches: [], plays: [], status: [], toasts: [], songs: [], kept: [], api: [] };
+    const rt = mkGuessRt(log, { clip: false });   // 服务端切不了这一首
+    rt.syncPlayback(guessSnap(), null);
+    await settle();
+
+    // 切不了 ⇒ 这一块取不到 ⇒ 不许报「加载好」（服务端换歌的门就靠这个信号）
+    const loaded = log.api.filter((c) => c.path.includes('/loaded'));
+    assert.deepEqual(loaded, [], `切不了的这一首不该报「加载好」，实际：${JSON.stringify(loaded)}`);
   });
 });
 
@@ -654,6 +825,80 @@ describe('ADR-0006 · 迟到的旧快照 / 起点没定不取字节', () => {
     assert.ok(
       !log.fetches.some((u) => u.includes('t=0&d=3')),
       '那个占位窗口始终不该被取过',
+    );
+  });
+});
+
+// ADR-0036（歌长揭底后就报）+ ADR-0040（副歌起点不报）：
+// 下一首的「排期」里**只剩歌长** —— 服务端靠它定下一首的段起点。
+describe('ADR-0036 + ADR-0040 · 下一首的排期：歌长揭底后报，副歌起点不报', () => {
+  test('下一首的歌长：同一首只报一次（快照每 400ms 来一份也不重发）', async () => {
+    const { log } = await runChorus({ snapshots: 3 });
+
+    const dur = log.api.filter((c) => c.path.endsWith('/duration'));
+    assert.equal(dur.length, 1, `下一首的歌长只该报一次，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
+    // 报的是**下一首**：带歌号（服务端按歌号存，不污染当前这一首）
+    assert.equal(dur[0].body.song, 's2');
+  });
+
+  test('两份快照挤在一起到（上一趟还没报完）：歌长也只报一次', async () => {
+    // 不等上一趟报完就来第二份快照 ⇒ 没有「报成功才记去重」这道拦 ⇒
+    // 得靠「在飞守卫」挡住（快照 400ms 一份，而报是要等一个网络往返的）
+    const { log } = await runChorus({ snapshots: 2, burst: true });
+
+    const dur = log.api.filter((c) => c.path.endsWith('/duration'));
+    assert.equal(dur.length, 1, `下一首的歌长只该报一次，实际报 ${dur.length} 次：${JSON.stringify(log.api)}`);
+  });
+
+  test('切片模式：下一首的副歌起点不报（服务端自己算得出 —— ADR-0040）', async () => {
+    // ?info=1 回的 chorusAt 就是服务端自己分析出来的（server/clip.mjs，缓存在 clip 目录里）
+    // ⇒ 客户端再报一遍，是把同一个数在房间里传一趟（实测还晚了 8 秒）。
+    const { log } = await runChorus({ snapshots: 3 });
+
+    assert.equal(
+      log.api.filter((c) => c.path.endsWith('/chorus')).length,
+      0,
+      `切片模式下不该报副歌起点，实际：${JSON.stringify(log.api)}`,
+    );
+  });
+
+  test('切片模式：这一首的副歌起点也不报（服务端已经知道）', async () => {
+    // 服务端把每一首的副歌起点算好存在 clip 缓存里 ⇒ 换歌那一刻直接取用（js/room/songs.mjs）
+    const log = await runStarting({ chorusAt: 100 });
+
+    assert.equal(
+      log.api.filter((c) => c.path.endsWith('/chorus')).length,
+      0,
+      `服务端已知就不该再报，实际报：${JSON.stringify(log.api)}`,
+    );
+  });
+
+  test('下一首的「加载好」：流水线报四块（带 part），换歌倒计时里不再多报', async () => {
+    const { log, rt } = await runChorus();
+
+    const loaded = log.api.filter((c) => c.path.endsWith('/loaded') && c.body && c.body.song === 's2');
+    const parts = loaded.map((c) => c.body.part);
+    // 流水线：第 1 段 → 第 2 段 → 第 3 段 → 副歌，各一声
+    assert.deepEqual(
+      parts,
+      ['seg1', 'seg2', 'seg3', 'chorus'],
+      `流水线该报 seg1 / seg2 / seg3 / chorus，实际：${JSON.stringify(parts)}`,
+    );
+    // 换歌倒计时里**不再**多报一声「准备好了」（ADR-0039：倒计时里那一声被砍掉了）——
+    // 服务端数完倒计时看的就是流水线那一声（下一首的第 1 段在手了）。
+
+    // 换过去之后：客户端会把「当前这一首」那条链重跑一遍（ADR-0039）
+    // ⇒ 同一首歌的同一块**只报一次**：去重键是「块:歌号」，不带「用途」这一维
+    //   （ADR-0040：服务端按房间当下的状态自己分「这一首/下一首」，
+    //     客户端再说一遍「这是下一首的」反而会让服务端认错角色）
+    await rt.reportLoaded('s2', 'seg1');
+    await rt.reportLoaded('s2', 'seg2');
+    await rt.reportLoaded('s2', 'seg3');
+    await rt.reportLoaded('s2', 'chorus');
+    assert.equal(
+      log.api.filter((c) => c.path.endsWith('/loaded')).length,
+      loaded.length,
+      `同一首歌同一块不该再报，实际：${JSON.stringify(log.api)}`,
     );
   });
 });

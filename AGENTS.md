@@ -47,3 +47,10 @@ Five triage roles plus `bug`/`enhancement` and `P0`/`P1`/`P2`. See `docs/agents/
 ### Domain docs
 
 Single-context repo; the domain vocabulary lives in the spec graph. See `docs/agents/domain.md`.
+
+## 分支与推送
+
+- `dev` 是开发分支：日常改动提交在这里，推 `dev`。
+- `main` 是发布分支，**远端受保护**：只能靠 PR 合入；任何人（包括管理员）都不能直接推、不许 force push、不许删分支；合入用 rebase 或 squash（不开 merge commit），且必须 CI（job `check`）绿。
+- 提交**正常提交**即可：不要把分支压平成一条，也不要 force push 远端。
+- 完整发版步骤见 `docs/release-process.md`。

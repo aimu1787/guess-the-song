@@ -38,8 +38,9 @@ import { SOLO_TEMPOS } from '../room-protocol.mjs';
 import { setTip } from '../tips.mjs';
 // 房里的人 / 「进入下一首」的判据：抽成共享模块是因为系统媒体控制（锁屏）
 // 上的「下一首」键看的是同一份口径（ADR-0021）
-import { roomMembers as sharedRoomMembers } from './members.mjs';
+import { roomMembers as sharedRoomMembers, onlineOnly } from './members.mjs';
 import { readyInfo } from './ready-action.mjs';
+import { MASK_HINT } from './toast.mjs';
 
 // 两页合起来的相位表（各页只会出现自己那几个相位；拍卖页「选起点」那句另写）
 const PHASE_NAMES = {
@@ -116,22 +117,29 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     }
     const members = roomMembers(s);
     const iAmReady = members.some((m) => m.id === pid() && m.ready);
-    const readyNum = members.filter((m) => m.ready).length;
-    const allNum = members.filter((m) => m.online !== false).length;
-    // 结算里选了「再来一局」回大厅等着：房间还没真正重开（等别人表态），准备按钮先别点
-    const waitingVotes = s.phase !== 'lobby';
+    // 人数只算在线的（ADR-0033）：掉线的人不进分母（已离场的已经不在成员表里了）
+    const online = onlineOnly(members);
+    const readyNum = online.filter((m) => m.ready).length;
+    const allNum = online.length;
+    // 结算阶段（房间还没重开）：本局玩家（选了「再来一局」的人）能点「准备」，
+    // 其他人还在结算页等着表态（ADR-0035）
     const rm = s.rematch || { again: 0, quit: 0 };
-    const voted = (rm.again || 0) + (rm.quit || 0);
-    els.btnReady.textContent = waitingVotes ? '等其他人表态' : (iAmReady ? '已准备 ✓' : '准备');
-    els.btnReady.disabled = waitingVotes;
-    setTip(els.btnReady, waitingVotes
-      ? '房间还在结算页，等大家都表态完了才能重开'
-      : (view.lobbyReadyTitle ? view.lobbyReadyTitle(s, { iAmReady }) : ''));
+    const inNext = rm.myVote === 'again';      // 我选了「再来一局」＝ 我在下一局里
+    const waitingVotes = s.phase !== 'lobby';
+    // 表了态回到大厅以后，就是普通大厅：键还是「准备」，话也是普通大厅那套
+    //   （不另起一套「你选了再来一局…」的说法 —— 那种话像还有别的步骤，其实没有，ADR-0035）
+    els.btnReady.textContent = waitingVotes && !inNext
+      ? '等其他人表态'
+      : (s.startingUp ? '马上开始…' : (iAmReady ? '已准备 ✓' : '准备'));
+    // 正在开局（ADR-0047）：曲库在验、歌在抽 ⇒ 这不到一秒里取消准备会被服务端拒
+    // ⇒ 按钮先按下去，别让人点了挨一句「正在开局」。
+    els.btnReady.disabled = (waitingVotes && !inNext) || !!s.startingUp;
+    setTip(els.btnReady, waitingVotes && !inNext
+      ? '房间还在结算页，等本局的人都表态完'
+      : (s.startingUp ? '正在开局，等一下就好' : (view.lobbyReadyTitle ? view.lobbyReadyTitle(s, { iAmReady }) : '')));
     // 人不够（一个人 / 一队没人）：点了准备也只是等
     const blocker = view.lobbyBlocker ? view.lobbyBlocker(s, { allNum, readyNum }) : null;
-    els.readyLine.textContent = waitingVotes
-      ? `你选了「再来一局」，等其他人表态…（已表态 ${voted}/${allNum} 人）`
-      : (blocker || `已准备 ${readyNum}/${allNum} 人${readyNum >= allNum ? ' —— 马上开始' : '，大家都点「准备」就开始'}`);
+    els.readyLine.textContent = blocker || `已准备 ${readyNum}/${allNum} 人${readyNum >= allNum ? ' —— 马上开始' : '，大家都点「准备」就开始'}`;
     els.readyLine.classList.toggle('on', readyNum > 0);
     // 歌曲数和每首播放时长只在建房时设定，房里谁都不能改，大家看的都是同一行字
     els.songCountView.textContent = view.lobbySongCount ? view.lobbySongCount(s) : '';
@@ -244,6 +252,17 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     }
   }
 
+  // 结算浮层上「离开房间」按钮的文案：带着还剩几秒（「离开房间（12 秒）」）
+  //   —— 不再单起一行字说「⭕ N 秒后自动离开房间」（GTS-9 追加：并到按钮上）
+  // 倒计时每 250ms 走一格 ⇒ 文案得随时能重算，所以 renderSettle 和 tickExtra 都调它
+  function quitLabel(s, now) {
+    const rm = s.rematch || {};
+    if (rm.myVote === 'quit') return '已选择离开房间 ✓';
+    const dl = s.rematchDeadline || 0;
+    if (!dl || !now) return '离开房间';
+    return `离开房间（${Math.max(0, Math.ceil((dl - now) / 1000))} 秒）`;
+  }
+
   // 结算浮层：两页的表格结构一样（几个队框 + 几列排名），内容从 view 拿
   function renderSettle(s) {
     const st = view.settle ? view.settle(s) : null;
@@ -262,9 +281,8 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     els.btnRematch.disabled = rm.myVote === 'again';
     els.btnRematch.textContent = rm.myVote === 'again' ? '已选择再来一局 ✓' : '再来一局';
     els.btnQuitGame.disabled = rm.myVote === 'quit';
-    els.btnQuitGame.textContent = rm.myVote === 'quit' ? '已选择退出 ✓' : '退出比赛';
-    // 结算弹窗底下只留一句说明（分数、名次上面那个表已经写清楚了）
-    els.settleNote.textContent = '选「再来一局」留在这个房间等大家一起重开；选「退出比赛」直接离开';
+    // 按钮上带着倒计时（口径跟页面其它地方一样：服务端时钟）
+    els.btnQuitGame.textContent = quitLabel(s, Date.now() + clockSkewOf(s));
   }
 
   function settleRows(col) {
@@ -303,6 +321,9 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
       toast.showToast(`「${text}」不对，再想想`, { els, tone: 'err' });
       const sfx = h.getSfx ? h.getSfx() : null;
       if (sfx) sfx.error();   // 猜错只给自己听（别人的界面不该响）
+      // 服务端把这句话脱敏了（命中歌名）⇒ 另给本人一句提示（ADR-0026）。
+      // 提示条只有一行 ⇒ 这一句盖掉上面那句「不对，再想想」（那句还写在状态行里）
+      if (r.masked) toast.showToast(MASK_HINT, { els, tone: 'warn' });
     }
     h.renderChat(state());
   }
@@ -371,6 +392,8 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
   // 计数遮罩、段徽标、副歌看门狗、下一首的预取……两页一样；拍卖页多的两段走 hook
   function tickExtra({ state: s, left, now }) {
     if (h.updateCountVeil) h.updateCountVeil(s);
+    // 表态窗口的倒计时（ADR-0035）：不单起一行字，写在结算浮层的「离开房间」按钮上
+    if (els.btnQuitGame) els.btnQuitGame.textContent = quitLabel(s, now);
     if (song) song.syncDurBadge(s);
     if (chorus) chorus.syncChorusVolume(s);
     if (song) song.syncEraBadge(s);
@@ -431,7 +454,9 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
       const giveUps = s.giveUps || [];
       const members = side(s).members || [];
       const solvedIds = (s.soloCorrect || []).map((x) => x.id);
-      const pending = members.filter((m) => !solvedIds.includes(m.id));
+      // 分母只算「在线且还没猜出答案的人」（ADR-0033）：掉线的人不会点放弃，
+      // 把他算进来这一题就永远收不了工 —— 服务端那道「过半」也是只数在线的人
+      const pending = onlineOnly(members).filter((m) => !solvedIds.includes(m.id));
       const gaveN = pending.filter((m) => giveUps.includes(m.id)).length;
       const pendingN = pending.length;
       const myGive = giveUps.includes(meId());
@@ -441,7 +466,6 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
       // 页面自己算出来的数跟别人看到的不一样。快照里还没有（0）就退回首档分。
       const roundMs = s.roundMs || SOLO_TEMPOS.mid.roundMs;
       const nowPoints = s.nowPoints || (ladderOf(roundMs)[0] || { points: 1 }).points;
-      const myMs = (mine && mine.ms) || 0;
       return {
         canGuess,
         canType: canGuess && !already && !myGive,
@@ -457,7 +481,7 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
           ? (already
             ? (s.practice
               ? '你已经答对啦'
-              : `你已经答对啦 · +${(mine && mine.points) || 0} 分（用了 ${(myMs / 1000).toFixed(1)} 秒）`)
+              : `你已经答对啦 · +${(mine && mine.points) || 0} 分`)
             : (s.practice
               ? '猜对了就能听答案'
               : `现在猜对得 ${nowPoints} 分 ⓘ`))
@@ -470,11 +494,15 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
       // 最后一首：没有下一首可点了，副歌继续放，几秒后结算自己弹出来
       // 这里只报「多少人已经进入下一首」：加载到哪儿是加载遮罩的事，
       // 中途加入的人没参与这一首，把它算进来只会让人以为房间在等他（ADR-0017）
+      // 「n/m 人已进入」：n 与 m 都只算在线的人（ADR-0033）——
+      // 服务端等的也是「这一首里的在线的人都点了」（ADR-0017），口径得跟它一致
+      const online = onlineOnly(side(s).members || []);
+      const entered = online.filter((m) => m.ready).length;
       return {
         hidden: !!s.lastRound,
         text: s.lastRound
           ? (s.settled ? '比赛结束' : '最后一首 · 马上看结算')
-          : `${s.readyCount}/${s.playerCount} 人已进入`,
+          : `${entered}/${online.length} 人已进入`,
       };
     },
     doneScore(s) {
@@ -498,9 +526,10 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
           rows: all.map((x) => ({
             me: x.id === meId(), rank: x.rank, name: x.name, points: x.points,
             // 总用时：答对那几回的用时之和（同分时排先后；一次没答对的人不写这一项）
-            sub: x.correct > 0
+            // 已离场的人（ADR-0032）：他不在房间里了，但分还在这一局里 —— 标出来
+            sub: `${x.left ? '已离场 · ' : ''}` + (x.correct > 0
               ? `（猜对 ${x.correct} 首 · 总用时 ${((x.timeMs || 0) / 1000).toFixed(1)} 秒）`
-              : `（猜对 ${x.correct} 首）`,
+              : `（猜对 ${x.correct} 首）`),
           })),
         }],
       };
@@ -547,7 +576,8 @@ export function createBidView({ els, pid, mySide, randomStart, syncClaimButtons 
       // （拍卖里一有人猜对就换轮了，所以「本队在线人数」就是「还没猜出答案的人数」）
       const giveUps = s.giveUps || [];
       const side = (s.sides && s.sides[mt()]) || { members: [] };
-      const myMates = side.members || [];
+      // 本队在线的人（ADR-0033）：服务端「本队过半」的判据也是只数在线的人
+      const myMates = onlineOnly(side.members);
       const mateN = myMates.length;
       const myGives = myMates.filter((m) => giveUps.includes(m.id)).length;
       const myGive = giveUps.includes(meId());
@@ -568,7 +598,11 @@ export function createBidView({ els, pid, mySide, randomStart, syncClaimButtons 
       };
     },
     chorus(s) {
-      return { text: `${s.readyCount}/${s.playerCount} 人已准备` };
+      // 两队合起来的在线人数（ADR-0033）
+      const t = s.sides || {};
+      const online = onlineOnly([...((t.red && t.red.members) || []), ...((t.blue && t.blue.members) || [])]);
+      const entered = online.filter((m) => m.ready).length;
+      return { text: `${entered}/${online.length} 人已准备` };
     },
     doneScore(s) {
       const r = s.score.red, b = s.score.blue;
@@ -592,12 +626,16 @@ export function createBidView({ els, pid, mySide, randomStart, syncClaimButtons 
       const all = (s.playerScores || []).slice();
       const col = (key) => {
         const t = s.sides[key];
-        const ids = new Set(t.members.map((m) => m.id));
-        const list = all.filter((x) => ids.has(x.id));
+        // 按「这一行属于哪支队」分，不按现在在房里的成员名单分：
+        // 已经离场的人（ADR-0032）分还是算在这支队头上，得在这份排名里看得见
+        const list = all.filter((x) => x.side === key);
         return {
           title: `${t.name} · 个人排名`,
           empty: '没有人得分',
-          rows: list.map((x) => ({ me: x.id === meId(), rank: x.rank, name: x.name, points: x.points })),
+          rows: list.map((x) => ({
+            me: x.id === meId(), rank: x.rank, name: x.name, points: x.points,
+            sub: x.left ? '已离场' : '',
+          })),
         };
       };
       return {

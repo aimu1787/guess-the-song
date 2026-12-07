@@ -62,7 +62,6 @@ export const BASE_SELECTORS = {
   settleTitle: '#settleTitle',
   settleSides: '#settleSides',
   settleCols: '#settleCols',
-  settleNote: '#settleNote',
   btnRematch: '#btnRematch',
   btnQuitGame: '#btnQuitGame',
   panelChorus: '#panelChorus',

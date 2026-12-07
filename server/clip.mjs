@@ -5,10 +5,14 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { readConfig } from './env.mjs';
 import { davRead } from './dav-proxy.mjs';
-import { CHORUS_LEN, CHORUS_V, CLIP_BPS, CLIP_MAX_BYTES, chorusFromPcm } from '../js/chorus-core.js';
+import { analyzePcm } from './clip-analyze.mjs';
+import { CHORUS_LEN, CHORUS_V, CLIP_BPS, CLIP_MAX_BYTES } from '../js/chorus-core.js';
 
 // 切片的音频规格（`server/SPEC.md` 的「缓存」一节「常量写一次」的那一组）：码率、字节上限、单段秒数。
 // 码率与字节上限**不在本文件定义** —— 它们在 js/chorus-core.js（浏览器也要用：客户端靠码率
@@ -20,8 +24,8 @@ export const CLIP_MIN_BYTES = 2048;
 // 单段最长秒数。必须 ≥ CHORUS_LEN（js/chorus-core.js 的 45），否则副歌（45 秒）装不进一段
 // —— `js/room-page/SPEC.md` 的「播放器接口」一节的 P7「不需要续块 chain」就靠这条成立。**两处同值**：js/chorus-core.js:20 / 本处。
 export const CLIP_MAX_SEC = 46;
-// 切片格式版本：切片口径或参数规则一变就 +1（老缓存自动作废；ffmpeg 版本也靠它作废）。CLIP_V=2：加 -vn 砍封面 —— 字节变了，「有没有封面」键里表达不了（「缓存」一节的「无法从键表达的变化」）。
-export const CLIP_V = 2;
+// 切片格式版本：切片口径或参数规则一变就 +1（老缓存自动作废；ffmpeg 版本也靠它作废）。CLIP_V=3：改用**输入侧 seek**（-ss 挪到 -i 前面）—— 字节变了（ADR-0041）。CLIP_V=2：加 -vn 砍封面 —— 字节变了，「有没有封面」键里表达不了（「缓存」一节的「无法从键表达的变化」）。
+export const CLIP_V = 3;
 // info 报告的版本位（`server/SPEC.md` 的「缓存」一节）：进 info 缓存键。
 export const INFO_V = 1;
 // 副歌分析的超时（毫秒）：分析不出来就报「分析不出」，不许把请求挂死。
@@ -160,6 +164,50 @@ function ffmpegRun(args, input, timeoutMs = 0) {
   });
 }
 
+// 副歌分析的 worker（懒起，起一次用很久）：见 ADR-0041。
+let analyzeWorker = null;
+let analyzeSeq = 0;
+const analyzePending = new Map();   // id → { resolve, reject }
+
+// worker 挂了就把它丢掉：下一次再起一个；起不来就走主线程兜底（慢一点，但能出结果）。
+// 导出来给测试用：worker 一直在 ⇒ 进程退不出来（测试要自己收尾）。
+export function dropAnalyzeWorker(why) {
+  const w = analyzeWorker;
+  analyzeWorker = null;
+  for (const [, p] of analyzePending) p.reject(new Error(why));
+  analyzePending.clear();
+  if (w) { try { w.terminate(); } catch { /* 已经退了 */ } }
+}
+
+function workerForAnalyze() {
+  if (!analyzeWorker) {
+    analyzeWorker = new Worker(new URL('./clip-analyze-worker.mjs', import.meta.url));
+    analyzeWorker.on('error', (e) => { console.warn('[clip] 副歌分析的 worker 出错：', String((e && e.message) || e)); dropAnalyzeWorker('worker 出错'); });
+    analyzeWorker.on('exit', (code) => { if (analyzeWorker) dropAnalyzeWorker(`worker 退了（code ${code}）`); });
+  }
+  return analyzeWorker;
+}
+
+// 把 PCM 丢给 worker 算（不堵主线程）。worker 不可用 ⇒ 抛错，调用方走主线程兜底。
+export function analyzePcmInWorker(pcm, rate) {
+  return new Promise((resolve, reject) => {
+    let w;
+    try { w = workerForAnalyze(); } catch (e) { reject(e); return; }
+    const id = ++analyzeSeq;
+    analyzePending.set(id, { resolve, reject });
+    const onMessage = (msg) => {
+      if (!msg || msg.id !== id) return;
+      w.off('message', onMessage);
+      const p = analyzePending.get(id);
+      if (p) { analyzePending.delete(id); p.resolve(msg); }
+    };
+    w.on('message', onMessage);
+    // PCM 的底层 buffer 搬过去（transfer：零拷贝）。
+    const ab = pcm.buffer.slice(pcm.byteOffset, pcm.byteOffset + pcm.byteLength);
+    w.postMessage({ id, pcm: ab, rate }, [ab]);
+  });
+}
+
 // 分析一段音频：buf 是音频文件的原始字节（ffmpeg 自己认格式）。
 // 返回 { chorusAt, total }：chorusAt 是副歌起点（秒，整数；分析不出来是 null），total 是歌总长（秒）。
 // 副歌算法**只从 js/chorus-core.js 来**（服务端与浏览器同一函数同一组常量，`server/SPEC.md` 的「端点」一节）。
@@ -168,17 +216,15 @@ export async function analyze(buf, rate = ANALYZE_RATE) {
     ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ac', '1', '-ar', String(rate), 'pipe:1'],
     buf, ANALYZE_TIMEOUT_MS,
   );
-  const n = Math.floor(pcm.length / 2);
-  const samples = new Float32Array(n);
-  for (let i = 0; i < n; i += 1) samples[i] = pcm.readInt16LE(i * 2) / 32768;
-  const total = Math.round(n / rate);
-  if (total < CHORUS_LEN) return { chorusAt: null, total };   // 太短：没有副歌可说
+  // 「PCM 换算 + 能量包络」是同步重活 ⇒ 放 worker 里跑，别把事件循环堵住（ADR-0041）。
+  let r;
   try {
-    return { chorusAt: chorusFromPcm(samples, rate), total };
+    r = await analyzePcmInWorker(pcm, rate);
   } catch (e) {
-    console.warn('[clip] 副歌起点算不出来：', String(e?.message || e));
-    return { chorusAt: null, total };
+    r = analyzePcm(pcm, rate);   // worker 起不来 ⇒ 退回主线程算
   }
+  if (r.error) console.warn('[clip] 副歌起点算不出来：', r.error);
+  return { chorusAt: r.chorusAt ?? null, total: r.total };
 }
 
 // info 报告的缓存文件名：sha1("<rel>|info|<INFO_V>|<CHORUS_V>") 前 24 位 + ".info.json"。
@@ -330,13 +376,40 @@ function clipFail(res) {
   res.end(JSON.stringify({ ok: false, error: '切不出这一段：文件读不到，或者不是音频' }));
 }
 
-// 切一片：ffmpeg 从源音频里取 [t, t+d) 秒，编成 128 kbps 单声道 mp3（字节从 stdin 进、stdout 出）。`-vn` = 不要视频流：封面在源 mp3 里是 mjpeg attached-pic 流，不加 `-vn` 时 `-f mp3` 会把它**重编码成 PNG** 写进 ID3v2 APIC 帧 —— 多出来的字节随封面分辨率变（纯色 600×600 只 +2.4 KB，真照片才是 190 KB 级），不是固定值。
-function ffmpegClip(src, t, d) {
-  return ffmpegRun([
-    '-hide_banner', '-loglevel', 'error', '-i', 'pipe:0',
-    '-ss', String(t), '-t', String(d), '-vn',
+// 切一片：ffmpeg 从源音频里取 [t, t+d) 秒，编成 128 kbps 单声道 mp3（字节从 stdout 出）。`-vn` = 不要视频流：封面在源 mp3 里是 mjpeg attached-pic 流，不加 `-vn` 时 `-f mp3` 会把它**重编码成 PNG** 写进 ID3v2 APIC 帧 —— 多出来的字节随封面分辨率变（纯色 600×600 只 +2.4 KB，真照片才是 190 KB 级），不是固定值。
+//
+// 源是**文件**而不是 pipe：这样 `-ss` 才能放在 `-i` 前面（输入侧 seek）。
+// 为什么：pipe 输入没法 seek ⇒ `-ss` 只能放在 `-i` 后面 ⇒ ffmpeg 得从歌头一路解码到 t
+//（三分半的歌上，副歌那一段就是解三分半）⇒ 几片一起切就把 CPU 吃满，连带把 HTTP 响应拖慢
+//（线上实测：副歌里那句「准备好了」等了两秒 —— ADR-0041）。
+// 输入侧 seek 把解码量降到「一个关键帧间隔」；起点仍然准（ffmpeg 默认 accurate seek：
+// 先 seek 到 t 之前的关键帧，再解到 t 把前面的丢掉 ⇒ 出来的这一段就是从 t 开始的）。
+// 切片的 ffmpeg 参数（导出来是为了让测试能锁住「-ss 在 -i 前面」这条口径）。
+// **输入侧 seek**：`-ss` 放在 `-i` **前面** ⇒ ffmpeg 直接跳到 t 附近解（老口径 `-ss` 在 `-i` 后面
+// ⇒ 只能从歌头一路解到 t：pipe 不可 seek ⇒ 一首歌的三段 + 副歌要解 450 秒音频，
+// NAS 的 CPU 被吃满 ⇒ Node 抢不到 CPU ⇒ 连 /ready 都要等一两秒（ADR-0041））。
+export function clipFfmpegArgs(file, t, d) {
+  return [
+    '-hide_banner', '-loglevel', 'error',
+    '-ss', String(t), '-i', file, '-t', String(d), '-vn',
     '-b:a', String(CLIP_BPS), '-ac', '1', '-ar', String(CLIP_RATE), '-f', 'mp3', 'pipe:1',
-  ], src, ANALYZE_TIMEOUT_MS);
+  ];
+}
+
+export function ffmpegClip(file, t, d) {
+  return ffmpegRun(clipFfmpegArgs(file, t, d), null, ANALYZE_TIMEOUT_MS);
+}
+
+// 源音频落临时文件（给输入侧 seek 用）：名字带内容哈希 + 序号（同一首歌并发切也不会互相踩），
+// 扩展名跟曲库里那个文件一致（ffmpeg 先看扩展名再探内容 ⇒ 名字要对得上）。
+// 放系统临时目录（不是曲库那个盘）：写的是本地盘，不是网络盘。
+let tmpSeq = 0;
+async function writeTempSource(src, rel) {
+  const ext = (/\.([A-Za-z0-9]{1,5})$/.exec(String(rel || '')) || [null, 'bin'])[1].toLowerCase();
+  const h = createHash('sha1').update(`${rel}|${src.length}`).digest('hex').slice(0, 12);
+  const file = join(tmpdir(), `gts-clip-src-${h}-${process.pid}-${tmpSeq++}.${ext}`);
+  await writeFile(file, src);
+  return file;
 }
 
 // 切一片：?t=&d= → 200 audio/mpeg（命中缓存按 Range 应 206/416）；切不出来 → 502（不泄 500、不许空 200）。
@@ -378,8 +451,17 @@ async function cutClip(file, rel, t, d, sess, prefetch) {
     job = (async () => {
       await takeClipJob(prefetch);
       try {
-        const src = Buffer.from(await davRead(sess, rel));
-        const out = await ffmpegClip(src, t, d);
+        // 整首读进来才切：NAS 慢一点（等第一个字节超过 5 秒）就掐掉的话，切片直接失败、
+        // 客户端退回「整首播放」那条路（没有片段可取）。这里放宽到 20 秒（跟 SPEC 里「读文件头 20s」一个口径）。
+        const src = Buffer.from(await davRead(sess, rel, '', 20000));
+        // 落成临时文件再切：ffmpeg 能输入侧 seek ⇒ 不用从歌头解到 t（ADR-0041）。
+        const tmp = await writeTempSource(src, rel);
+        let out;
+        try {
+          out = await ffmpegClip(tmp, t, d);
+        } finally {
+          await rm(tmp, { force: true }).catch(() => {});
+        }
         if (out.length < CLIP_MIN_BYTES) throw new Error(`切不出这一段：ffmpeg 只吐了 ${out.length} 字节（低于下限 ${CLIP_MIN_BYTES}，没有音频帧）`);
         // 字节上限：超了就是「切不出来」（502），**不许**静默截断（`server/SPEC.md` 的「缓存」一节的 CLIP_MAX_BYTES）。
         if (out.length > CLIP_MAX_BYTES) throw new Error(`切出的字节超上限：${out.length} > ${CLIP_MAX_BYTES}`);

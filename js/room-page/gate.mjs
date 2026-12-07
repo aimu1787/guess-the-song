@@ -13,7 +13,7 @@
  * `node -e "import('./js/room-page/gate.mjs')"` 只加载代码，不动页面。
  */
 import { lsGet, lsSet } from '../util.js';
-import { LS_NAME } from './storage.mjs';
+import { LS_NAME, clientId } from './storage.mjs';
 
 /* 单排页的建房 / 加房 UI（真身）。
  * 页面那边：function openGate() { gate.openGate(); } …… 调用点一行不改。 */
@@ -40,7 +40,8 @@ export function createSoloGate({
     els.gateInfo.hidden = false;
     els.gateInfo.textContent = '正在读这个房间的设置…';
     const r = await api(`/api/room/${urlRoom}/state`, null, 'GET');
-    if (!r.ok || !r.state) { els.gateInfo.textContent = '这个房间已经不存在了'; return; }
+    // 房间不在了：这块不写内容（那行提示在下面那块错误行里，写两遍是噪音）
+    if (!r.ok || !r.state) { els.gateInfo.textContent = ''; els.gateInfo.hidden = true; return; }
     const s = r.state;
     const people = s.playerCount || 0;
     // 练习房：没有首数、也不计分 —— 别拿「一局 0 首」这种话吓人
@@ -58,7 +59,7 @@ export function createSoloGate({
     els.nameInput.value = lsGet(LS_NAME) || '';
     if (!urlRoom) els.nameInput.focus();
     if (urlRoom) {
-      els.gateSub.textContent = `加入房间 ${urlRoom}：取个名字就能进`;
+      els.gateSub.textContent = `加入房间 ${urlRoom}`;
       els.davBox.classList.remove('on');
       // 后加入的人不建房，也没资格定歌曲数 / 时长：按钮就叫「加入房间」
       els.btnCreate.hidden = false;
@@ -104,9 +105,10 @@ export function createSoloGate({
     lsSet(LS_NAME, name);
     joinBusy = true;
     try {
-      const r = await api(`/api/room/${urlRoom}/join`, { name });
+      const r = await api(`/api/room/${urlRoom}/join`, { name, clientId: clientId() });
       if (!r.ok) { gateErr(r.error || '进房失败'); return; }
-      enterRoom(r.roomId || urlRoom, r.pid, r.state);
+      gateErr('');   // 进去了就把上一句报错擦掉（不然「身份失效了」会一直挂在建房页上）
+      enterRoom(r.roomId || urlRoom, r.pid, r.state, r.secret);
     } finally {
       joinBusy = false;
     }
@@ -148,6 +150,7 @@ export function createSoloGate({
     const r = await api('/api/room', {
       name,
       mode: 'solo',
+      clientId: clientId(),
       dav: dav.cfg,
       totalSongs: Number(els.songCount.value) || 21,
       soloDur: Number(els.soloDur.value) || 3,   // 「片段时长」选的就是秒数
@@ -157,7 +160,7 @@ export function createSoloGate({
     });
     els.btnCreate.disabled = false;
     if (!r.ok) { els.gateSub.textContent = oldSub; gateErr(r.error || '建房失败'); return; }
-    enterRoom(r.roomId, r.pid, r.state);
+    enterRoom(r.roomId, r.pid, r.state, r.secret);
   }
 
   // 练习模式：一个人直接开练（ADR-0015 / ADR-0023）。
@@ -181,6 +184,7 @@ export function createSoloGate({
       name,
       mode: 'solo',
       practice: true,                 // 练习模式标记（ADR-0023）：不是档位，是独立标记
+      clientId: clientId(),
       dav: dav.cfg,
       soloDur: Number(els.soloDur.value) || 3,   // 「片段时长」选的就是秒数（练习房也用它）
       tempo: els.soloTempo ? els.soloTempo.value : undefined,   // 猜歌时长档位（练习房也用它）
@@ -189,7 +193,7 @@ export function createSoloGate({
     });
     els.btnPractice.disabled = false;
     if (!r.ok) { els.gateSub.textContent = oldSub; gateErr(r.error || '开练习失败'); return; }
-    enterRoom(r.roomId, r.pid, r.state);
+    enterRoom(r.roomId, r.pid, r.state, r.secret);
   }
 
   return { openGate, showJoinInfo, gateErr, joinExisting, createRoom, createPractice };
@@ -220,7 +224,8 @@ export function createBidGate({
     els.gateInfo.hidden = false;
     els.gateInfo.textContent = '正在读这个房间的设置…';
     const r = await api(`/api/room/${urlRoom}/state`, null, 'GET');
-    if (!r.ok || !r.state) { els.gateInfo.textContent = '这个房间已经不存在了'; return; }
+    // 房间不在了：这块不写内容（提示在下面那块错误行里）
+    if (!r.ok || !r.state) { els.gateInfo.textContent = ''; els.gateInfo.hidden = true; return; }
     const s = r.state;
     const people = s.playerCount || 0;
     els.gateInfo.textContent = `一局 ${s.totalSongs || 0} 首歌`;
@@ -281,9 +286,10 @@ export function createBidGate({
     if (getPid() || joinBusy) return;
     joinBusy = true;
     try {
-      const r = await api(`/api/room/${urlRoom}/join`, { name, side });
+      const r = await api(`/api/room/${urlRoom}/join`, { name, side, clientId: clientId() });
       if (!r.ok) { gateErr(r.error || '进房失败'); return; }
-      enterRoom(r.roomId || urlRoom, r.pid, side, r.state);
+      gateErr('');   // 进去了就把上一句报错擦掉
+      enterRoom(r.roomId || urlRoom, r.pid, side, r.state, r.secret);
     } finally {
       joinBusy = false;
     }
@@ -318,13 +324,13 @@ export function createBidGate({
     gateErr('');
     els.btnCreate.disabled = true;
     const r = await api('/api/room', {
-      name, side: pendingSide, dav: cfg, totalSongs: Number(els.songCount.value) || 10,
+      name, side: pendingSide, clientId: clientId(), dav: cfg, totalSongs: Number(els.songCount.value) || 10,
       nameOrder: lsGet('guess-the-song.nameorder') === 'title' ? 'title' : 'artist',   // 曲库文件名次序（单机页那边设置过就共用）
       debug: urlDebug,
     });
     els.btnCreate.disabled = false;
     if (!r.ok) { els.gateSub.textContent = oldSub; gateErr(r.error || '建房失败'); return; }
-    enterRoom(r.roomId, r.pid, pendingSide, r.state);
+    enterRoom(r.roomId, r.pid, pendingSide, r.state, r.secret);
   }
 
   function openGate() {
@@ -334,7 +340,7 @@ export function createBidGate({
     els.nameInput.value = lsGet(LS_NAME) || '';
     els.nameInput.focus();
     if (urlRoom) {
-      els.gateSub.textContent = `加入房间 ${urlRoom}：取个名字，选一支队伍`;
+      els.gateSub.textContent = `加入房间 ${urlRoom}`;
       els.davBox.classList.remove('on');
       // 后加入的人不建房：按钮直接叫「加入房间」（建房才叫「建房并开始」）
       els.btnCreate.hidden = false;

@@ -201,7 +201,10 @@ describe('CHANGELOG.md', () => {
     const notes = renderReleaseNotes(rel);
     assert.ok(notes.includes('## 重点更新'));
     assert.ok(notes.includes('## 怎么跑起来'));
-    assert.ok(!notes.includes('改进与修复'), '这一版的更新记录里没有改进与修复，就别留那个标题');
+    // 「改进与修复」那一节：数据里有就出现，没有就别留一个空标题（0.1.0 没有，0.2.0 有）
+    const hasFixes = !!(rel.fixes && rel.fixes.length);
+    assert.equal(notes.includes('## 改进与修复'), hasFixes,
+      hasFixes ? '这一版有改进与修复，就该有那一节' : '这一版没有改进与修复，就别留那个标题');
     // 贡献者：这一版没有人可写（仓库主人自己不用列）⇒ 整节不出现
     assert.ok(!notes.includes('贡献者'), '没有贡献者就别留那个标题');
     assert.ok(!renderChangelog(RELEASES).includes('贡献者'), 'CHANGELOG.md 里也别留那个标题');
@@ -212,6 +215,16 @@ describe('CHANGELOG.md', () => {
     assert.ok(withFixes.includes('## 改进与修复'));
     const without = renderReleaseNotes({ version: '9.9.9', date: '2030-01-01', groups: [], fixes: [], run: [] });
     assert.ok(!without.includes('贡献者'), '没有贡献者就别留那个标题');
+  });
+
+  test('发版说明：正文不带版本号抬头与日期行', () => {
+    const rel = latestRelease();
+    const notes = renderReleaseNotes(rel);
+    assert.ok(!notes.includes(`v${rel.version}`), '正文里别再写版本号：GitHub release 页面自己显示');
+    assert.ok(!notes.includes(rel.date), '正文里别再写日期：GitHub release 页面自己显示');
+    assert.ok(notes.startsWith(rel.summary), '正文直接从概述开始');
+    // 更新记录（累积的那一份）不受影响：那里版本号与日期都要在
+    assert.ok(renderChangelog(RELEASES).includes(`## v${rel.version}（${rel.date}）`));
   });
 });
 

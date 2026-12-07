@@ -13,6 +13,87 @@ export function encodeRel(p) {
   const tail = p.endsWith('/') ? '/' : '';
   return p.split('/').filter((s) => s.length).map(encodeURIComponent).join('/') + tail;
 }
+
+// 文件名不是 UTF-8 的那些条目（曲库里 GBK / Big5 上传的老文件，在中文曲库里很常见）：
+// PROPFIND 回的 href 是一串**原始字节**的百分号编码（`%C4%E3` 是「你」的 GBK 字节），
+// `decodeURIComponent` 解它会抛 URIError ⇒ 只能保留解码前的样子当 rel。
+// 但那样一来 `encodeRel` 会把 `%` 再编成 `%25`（`%25C4%25E3`）⇒ 路径对不上 ⇒ 明明在曲库里
+// 却永远 404 / 502（线上真实事故：曲库 264 首里有一首永远切不出来，那一轮整段静音）。
+// 所以：这类 rel 直接记住它**原样的请求路径**，请求时照抄（见 davPathOf）。
+//
+// 为什么用一张表，而不是让 encodeRel 自己认出 %XX：真假分不开 —— 文件名里本来就可能
+// 有个字面的 `%41`。表里有的照抄、没有的照常编码，两种都不会错。
+const RAW_PATH = new Map();
+const RAW_PATH_MAX = 5000;   // 进程级的一张表，别让它无限长（一份曲库的量级远小于这个数）
+
+// rel（曲库里的相对路径，我们的身份标识）→ 真正该请求的路径。
+// 绝大多数条目就是 encodeRel(rel)；解码失败的那些是 href 里的原始那一段。
+//
+// PROPFIND 的 href 是 XML 文本 ⇒ 名字里的 `&` `<` `>` `'` `"` 都以实体出现（`&amp;` / `&#38;`）。
+// 先把实体解回字符，再谈百分号编码 —— 顺序反了就是双重编码：线上 `梦醒时分 - 伍佰 & China Blue.mp3`
+// 被读成 `伍佰 &amp; China Blue`，请求时成了 `%26amp%3B` ⇒ 永远 404（那一轮静音）。
+export function unescapeXml(text) {
+  let v = String(text == null ? '' : text);
+  if (v.indexOf('&') < 0) return v;
+  // 数字实体先做（&#38; / &#x26; 两种写法），再做命名实体 —— 否则 `&amp;#38;` 会被解两次。
+  v = v.replace(/&#x([0-9a-fA-F]+);/g, (m, hex) => codePoint(parseInt(hex, 16), m));
+  v = v.replace(/&#(\d+);/g, (m, dec) => codePoint(parseInt(dec, 10), m));
+  return v.replace(/&(amp|lt|gt|quot|apos);/g, (m, name) => ({
+    amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+  })[name] || m);
+}
+
+// 码点 → 字符；越界就把原文还回去（不拿一个坏实体毁掉整个列库）。
+function codePoint(n, fallback) {
+  try {
+    if (!isFinite(n) || n < 0 || n > 0x10ffff) return fallback;
+    return String.fromCodePoint(n);
+  } catch { return fallback; }
+}
+
+export function davPathOf(rel) {
+  const key = String(rel == null ? '' : rel);
+  const raw = RAW_PATH.get(key);
+  return raw != null ? raw : encodeRel(key);
+}
+
+// 这一条是不是走原始路径的（体检脚本 / 测试用）
+export function isRawRel(rel) {
+  return RAW_PATH.has(String(rel == null ? '' : rel));
+}
+
+// 记下一条「原始路径就是请求路径」的条目（只给字面量一张表，上限见上）
+// 顺手把它派生出来的兄弟路径也记上：旁边那份刮削结果（.json）与同名封面（.jpg）。
+// 派生规则与 davReadSidecar / coverCandidates 一致 —— 不然它们会重新拼一次路径、又变成 %25。
+function rememberRawPath(rel) {
+  if (!rel) return;
+  const put = (k) => {
+    if (!k) return;
+    if (RAW_PATH.size >= RAW_PATH_MAX) RAW_PATH.delete(RAW_PATH.keys().next().value);
+    RAW_PATH.set(k, k);
+  };
+  put(rel);
+  const stem = rel.replace(/\.[^./]+$/, '');
+  put(`${stem}.json`);
+  put(`${stem}.jpg`);
+}
+
+// 给人看/给歌名用的路径：能按 UTF-8 解就按 UTF-8，解不开（GBK 等老编码）就用 GBK 试一次。
+// **只影响显示**（歌名、页面上的文件名），不影响请求 —— 请求走 davPathOf。
+export function displayRel(rel) {
+  const s = String(rel == null ? '' : rel);
+  try { return decodeURIComponent(s); } catch { /* 不是 UTF-8：往下走 */ }
+  try {
+    const bytes = [];
+    for (let i = 0; i < s.length; i += 1) {
+      const hex = s.slice(i + 1, i + 3);
+      if (s[i] === '%' && /^[0-9A-Fa-f]{2}$/.test(hex)) { bytes.push(parseInt(hex, 16)); i += 2; } else bytes.push(s.charCodeAt(i) & 0xff);
+    }
+    const txt = new TextDecoder('gbk', { fatal: false }).decode(Buffer.from(bytes));
+    if (txt && !txt.includes('\uFFFD')) return txt;
+  } catch { /* 没有 GBK 解码器：原样返回 */ }
+  return s;
+}
 export function basicAuth(user, pass) {
   return 'Basic ' + Buffer.from(`${user || ''}:${pass || ''}`).toString('base64');
 }
@@ -26,7 +107,11 @@ export async function readBodySafely(res) {
   }
 }
 // 某些 NAS 的 TLS 握手不稳（第一次连会被掐掉），失败就重试几次。单次请求：只给「等响应头」设超时，响应头到了之后就让它慢慢流（音频不能中途被掐）
-export async function fetchUpstream(url, init = {}, timeoutMs = 25000) {
+//
+// 超时定 5 秒：曲库在局域网里，等它回一个响应头不该超过 5 秒 —— 慢 NAS 上再等下去
+// 只会把「抽歌」「读歌长」这些关键路径拖成一分钟起步（用户实测：25 秒一次太长了）。
+// 5 秒也只掐「等响应头」：头到了之后音频可以慢慢流（掐在半路最难受）。
+export async function fetchUpstream(url, init = {}, timeoutMs = 5000) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(new Error('请求超时')), timeoutMs);
   try {
@@ -38,14 +123,19 @@ export async function fetchUpstream(url, init = {}, timeoutMs = 25000) {
     throw e;
   }
 }
-export async function fetchRetry(url, init = {}, tries = 6) {
+// 重试 3 次：单次 5 秒 × 3 次 ⇒ 最坏约 17 秒（含退避）。
+// 原来 6 次 × 25 秒 ≈ 165 秒，抽歌时房间要干等那么久；现在失败得快，报错也比用户先看到。
+// 「TLS 几十秒后自愈」那条路基本走不到了（每次都被 5 秒掐断）—— 宁可早点失败。
+// timeoutMs 可以单独放宽给「读整首歌」那种大请求（切片分析要用）：超时掐的是「等第一个字节」，
+// 头到了之后正文可以慢慢流。
+export async function fetchRetry(url, init = {}, tries = 3, timeoutMs = 5000) {
   let last;
   for (let i = 0; i < tries; i++) {
     try {
-      return await fetchUpstream(url, init);
+      return await fetchUpstream(url, init, timeoutMs);
     } catch (e) {
       last = e;
-      // 上游的 TLS 握手偶尔会被掐断（几十秒后自愈），这种错误值得多等一会儿
+      // 上游的 TLS 握手偶尔会被掐断，这种错误值得再等一会儿（退避比单次超时更重要）
       const tls = /TLS|socket disconnected|handshake|ECONNRESET/i.test(e?.cause?.message || e?.message || '');
       const wait = 700 * (i + 1) + (tls ? 2000 : 0);
       if (i < tries - 1) await new Promise((r) => setTimeout(r, wait));
@@ -63,7 +153,7 @@ export async function readBody(req) {
 // 把 /dav/<sid>/<路径> 转发给 WebDAV 服务器，原样透传 Range / Depth 等
 export async function proxyDav(req, res, sess, rel, url) {
   const method = req.method;
-  const target = sess.base + encodeRel(rel.replace(/^\//, ''));
+  const target = sess.base + davPathOf(rel.replace(/^\//, ''));
   const headers = { authorization: basicAuth(sess.user, sess.pass) };
   for (const h of ['range', 'if-range', 'if-none-match', 'if-modified-since', 'depth', 'content-type', 'accept']) {
     const v = req.headers[h]; if (v) headers[h] = v;
@@ -129,11 +219,12 @@ export async function proxyDav(req, res, sess, rel, url) {
 
 const AUDIO_RE = /\.(mp3|m4a|m4b|flac|ogg|oga|opus|wav|aac|wma|ape|aiff|alac)$/i;
 const COVER_NAMES = ['cover.jpg', 'folder.jpg', 'front.jpg', 'album.jpg'];
-// 读一段字节（Range）
-export async function davRead(sess, rel, range) {
+// 读一段字节（Range）。timeoutMs：等第一个字节的上限；读整首歌（切片分析）要放宽一点 ——
+// NAS 转起来慢一点就掐掉的话，切片直接失败、退回「整首播放」那条路。
+export async function davRead(sess, rel, range, timeoutMs = 5000) {
   const headers = { authorization: basicAuth(sess.user, sess.pass) };
   if (range) headers.range = range;
-  const res = await fetchRetry(sess.base + encodeRel(rel), { headers });
+  const res = await fetchRetry(sess.base + davPathOf(rel), { headers }, 3, timeoutMs);
   if (!res.ok && res.status !== 206) throw new Error(`读取失败（${res.status}）`);
   return new Uint8Array(await readBodySafely(res));
 }
@@ -146,7 +237,7 @@ export function coverCandidates(rel) {
 // 曲库里有没有这个文件
 export async function davExists(sess, rel) {
   try {
-    const res = await fetchRetry(sess.base + encodeRel(rel), { method: 'HEAD', headers: { authorization: basicAuth(sess.user, sess.pass) } });
+    const res = await fetchRetry(sess.base + davPathOf(rel), { method: 'HEAD', headers: { authorization: basicAuth(sess.user, sess.pass) } });
     return res.ok || res.status === 206;
   } catch {
     return false;
@@ -156,14 +247,21 @@ export async function davExists(sess, rel) {
 export async function davListFiles(sess) {
   const out = [];
   const seen = new Set();
+  // 两种基准：解码后的（跟解得开的 href 比）与编码后的（跟解不开的 href 比）。
+  // 曲库路径本身也可能带中文（`/共享给我/Music/`）⇒ 两种都得有。
   let basePath = '';
-  try { basePath = decodeURIComponent(new URL(sess.base).pathname); } catch {}
+  let basePathRaw = '';
+  try {
+    const u = new URL(sess.base);
+    basePath = decodeURIComponent(u.pathname);
+    basePathRaw = u.pathname;
+  } catch {}
   async function walk(rel, depth) {
     if (depth > 8 || seen.has(rel)) return;
     seen.add(rel);
     let res;
     try {
-      res = await fetchRetry(sess.base + encodeRel(rel), {
+      res = await fetchRetry(sess.base + davPathOf(rel), {
         method: 'PROPFIND',
         headers: { depth: '1', authorization: basicAuth(sess.user, sess.pass), 'content-type': 'application/xml; charset=utf-8' },
         body: PROPFIND_BODY
@@ -175,12 +273,21 @@ export async function davListFiles(sess) {
     const xml = (await readBodySafely(res)).toString('utf-8');
     const blocks = xml.split(/<[^>]*response[^>]*>/i).slice(1);
     for (const b of blocks) {
-      const href = (b.match(/<[^>]*href[^>]*>([^<]*)<\/[^>]*href>/i) || [])[1];
+      // href 是 XML 文本里的值：文件名里的 `&` 在响应里写成 `&amp;`（还有 `<` `>` `'` 与 `&#38;` 这类）。
+      // 不先把实体解回字符，文件名就成了「伍佰 &amp; China Blue」⇒ 请求时 `&` 被编成 `%26` 再拼上
+      // 字面 `amp;` ⇒ 必然 404（线上：`梦醒时分 - 伍佰 & China Blue.mp3` 一直是 502 / 404）。
+      const href = unescapeXml((b.match(/<[^>]*href[^>]*>([^<]*)<\/[^>]*href>/i) || [])[1]);
       if (!href) continue;
-      let p; try { p = decodeURIComponent(href.split('?')[0]); } catch { p = href; }
-      if (basePath && !p.startsWith(basePath)) continue;
-      const child = basePath ? p.slice(basePath.length) : p.replace(/^\/+/, '');
+      const hrefPath = href.split('?')[0];
+      // 解不开 = 文件名不是 UTF-8（GBK 等老编码）⇒ 保留百分号形式，并记住它就是**请求路径本身**
+      let p;
+      let raw = false;
+      try { p = decodeURIComponent(hrefPath); } catch { p = hrefPath; raw = true; }
+      const base = raw ? basePathRaw : basePath;
+      if (base && !p.startsWith(base)) continue;
+      const child = base ? p.slice(base.length) : p.replace(/^\/+/, '');
       if (!child) continue;
+      if (raw) rememberRawPath(child);
       const isDir = /<[^>]*collection\s*\/?>/i.test(b);
       if (isDir) await walk(child, depth + 1);
       else if (AUDIO_RE.test(child)) out.push(child);
@@ -222,8 +329,14 @@ export function looksLikeWav(rel, head) {
 // 这首歌的信息：先读文件里的内嵌标签，缺的再看曲库里写回的 <文件名>.json，最后才从文件名猜（单机模式刮削时会记住「歌手 - 歌名」还是「歌名 - 歌手」）。
 export async function davReadTitle(sess, rel, order) {
   const out = { title: '', artist: '', album: '', year: 0, duration: 0, order: '' };
+  // 文件本身读不读得到（区别于「读到了但没标签」）：
+  // 抽歌时靠这一栏把「曲库里的死文件」认出来并换一首（线上真实事故：一个文件 PROPFIND 列得出、
+  // GET 永远 404 ⇒ 那一首歌 45 秒静音 + 三个起点全是 0:00 + 换歌门硬等 8 秒）。
+  // 读不到时仍然往下走：曲库旁边那份 json（刮削结果）也许能救回来。
+  let readable = false;
   try {
     const head = await davRead(sess, rel, 'bytes=0-262143');
+    readable = true;
     let meta = null;
     if (head.length >= 4 && head[0] === 0x66 && head[1] === 0x4c && head[2] === 0x61 && head[3] === 0x43) {
       meta = await flacMeta(rel, (r, range) => davRead(sess, r, range));
@@ -248,6 +361,7 @@ export async function davReadTitle(sess, rel, order) {
       out.duration = Math.round(meta.duration || 0);
     }
   } catch {}
+  out.readable = readable;
   const side = await davReadSidecar(sess, rel);
   if (side) {
     if (side.by === 'manual') {
@@ -273,7 +387,8 @@ export async function davReadTitle(sess, rel, order) {
   if (out.artist && out.title && normText(out.artist) === normText(out.title)) out.artist = '';
 
   // 文件名次序：标签（或曲库里的 json）给出的歌名能对上文件名的哪一边，就以哪边为准。页面上传过来的 `order` 只是兜底 —— 那是它 localStorage 里的值，没设过就永远是默认的 'artist'。
-  const stem = String(rel).split('/').pop().replace(/\.[^.]+$/, '');
+  // 文件名走 displayRel：非 UTF-8 的条目 rel 是百分号形式，直接拿去拆「歌手 - 歌名」得到的是乱码。
+  const stem = String(displayRel(rel)).split('/').pop().replace(/\.[^.]+$/, '');
   const after = splitName(stem, 'artist').title;   // 破折号右边
   const before = splitName(stem, 'title').title;   // 破折号左边
   let detected = '';
@@ -293,7 +408,7 @@ export async function davReadTitle(sess, rel, order) {
 
 // 把曲库里的一个文件读出来给前端（封面）
 export async function davSend(sess, rel, res, opts = {}) {
-  const upstream = await fetchRetry(sess.base + encodeRel(rel), { method: 'GET', headers: { authorization: basicAuth(sess.user, sess.pass) } });
+  const upstream = await fetchRetry(sess.base + davPathOf(rel), { method: 'GET', headers: { authorization: basicAuth(sess.user, sess.pass) } });
   if (!upstream.ok) { res.writeHead(upstream.status, {}); res.end(); return; }
   const out = {};
   for (const h of ['content-type', 'content-length', 'etag', 'last-modified']) {
