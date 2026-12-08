@@ -244,7 +244,7 @@ tags: [http, static-whitelist, dav-proxy]
 
 ### ffmpeg 是硬依赖（拍板 P4；ADR-0046 改写）
 
-**ffmpeg 缺失不是一种「态」，是服务起不来**：`serve.mjs` 在读配置之后探一次 ffmpeg（`server/clip.mjs` 的 `assertFfmpeg()`：`spawnSync(ffmpegPath, ['-version'])`）⇒ 探不到就打印一行中文错误并 `process.exit(1)`。**没有「没装 ffmpeg 就放整首」那条降级路**（以前有：见下面那张表的旧形状，已作废）。
+**ffmpeg 缺失不是一种「态」，是服务起不来**：`serve.mjs` 在读配置之后探一次 ffmpeg（`server/clip.mjs` 的 `assertFfmpeg()`：`spawnSync(ffmpegPath, ['-version'])`）⇒ 探不到就打印一行中文错误并 `process.exit(1)`。**没有「没装 ffmpeg 就放整首」那条降级路**（以前有，那张「降级三态」表已随 ADR-0046 作废；下面是现口径）。
 
 | 情形 | 判定 | `?info=1` | `?t&d` | 页面 |
 |---|---|---|---|---|
