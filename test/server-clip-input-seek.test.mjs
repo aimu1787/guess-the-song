@@ -30,12 +30,19 @@ const hasFfmpeg = () => {
 
 // 合成一段 WAV：60 秒单声道 8000Hz —— 前 20 秒轻、后 40 秒响。
 // 响的那一段就是副歌（算法从最响点往回找起点 ⇒ 起点 ≈ 20 秒）。
-function synthWav(file, { rate = 8000, seconds = 60, loudFrom = 20 } = {}) {
+// clickAt：在这一秒处放一个 20 毫秒的满幅「咔哒」（数字上盖过整段），
+// 给「切片起点对不对」用 —— 判据必须是这个咔哒，不能是垫底的方波：
+// 垫底方波是均匀的，切片两端被 mp3 编解码抹出来的振铃跟它一个量级
+// ⇒「最响的那个样本在哪」取决于 ffmpeg 版本（8.0.1 落在片段末尾的振铃上，
+// 8.1 落在开头的振铃上；CI 上就是这么飘的）。
+function synthWav(file, { rate = 8000, seconds = 60, loudFrom = 20, clickAt = -1 } = {}) {
   const n = rate * seconds;
   const pcm = Buffer.alloc(n * 2);
+  const clickEnd = clickAt + 0.02;   // 20ms：够长，压得住 220Hz 的方波
   for (let i = 0; i < n; i += 1) {
     const t = i / rate;
-    const amp = t >= loudFrom ? 0.8 : 0.1;
+    const inClick = clickAt >= 0 && t >= clickAt && t < clickEnd;
+    const amp = inClick ? 1 : (t >= loudFrom ? 0.8 : 0.1);
     // 220Hz 的方波（够让能量包络认出来）
     const v = Math.sign(Math.sin(2 * Math.PI * 220 * t)) * amp;
     pcm.writeInt16LE(Math.round(v * 32767), i * 2);
@@ -78,8 +85,8 @@ describe('ADR-0041 · 切片：输入侧 seek + 后台分析', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gts-clip-test-'));
     try {
       const wav = join(dir, 'src.wav');
-      synthWav(wav);
       // 在 10 秒处放一个「咔哒」，看切出来的片段里它是不是还在开头。
+      synthWav(wav, { clickAt: 10 });
       const { ffmpegClip } = await import('../server/clip.mjs');
       const mp3 = await ffmpegClip(wav, 10, 3);
       const out = join(dir, 'out.mp3');
@@ -88,6 +95,10 @@ describe('ADR-0041 · 切片：输入侧 seek + 后台分析', () => {
       let peak = -1; let peakV = 0;
       for (let i = 0; i < pcm.length; i += 2) { const v = Math.abs(pcm.readInt16LE(i)); if (v > peakV) { peakV = v; peak = i / 2; } }
       const at = peak / 8000;
+      // 先确认「最响的确实是那个咔哒」（1.0 对垫底的 0.1：差一个数量级，mp3 抹不掉）——
+      // 否则起点没对上时片段里根本没有咔哒，峰值会退回到垫底方波的振铃上，
+      // 光看 `at <= 0.1` 反而可能假通过。
+      assert.ok(peakV > 0.5 * 32767, `片段里没找到那个咔哒（最响只有 ${peakV}，该是满幅附近）`);
       // 片段起点 = 10 秒 ⇒ 咔哒应该落在 0.02 秒左右（源里咔哒占 20ms）
       assert.ok(at >= 0 && at <= 0.1, `咔哒应该在片段开头（0~0.1 秒），实际 ${at.toFixed(3)} 秒`);
     } finally {
