@@ -236,7 +236,7 @@ tags: [http, static-whitelist, dav-proxy]
 | 切片失败（ffmpeg 非 0 退出且字节数不足） | 生成后字节数 < `CLIP_MIN_BYTES` | 分析失败 → `{"total":null,"chorusAt":null}` | `502` JSON（上文文案） | `js/room-audio.js` 既有重试（`maxTries=3` / `retryGap=2500`）原样生效；都不成 ⇒ **这一轮不出声**（没有整首可退，ADR-0046） |
 | 上游断流（已写出字节后断） | 写流 `error` | — | `res.destroy()` | `<audio>` 触发 `error` → 既有 `onerror` 重建 DAV 会话 |
 
-- **不许用 `SKIP` 掩盖功能缺失**：`ffmpeg` 缺失必须是**硬失败**，不许 `skip`、不许 `continue-on-error`；镜像必须同提交加 `RUN apk add --no-cache ffmpeg`（`Dockerfile:11` 的 `COPY server/` 旁；`node:22-alpine` 用 `apk`）。**硬失败落在启动那一刻**：起不来的服务比「放整首」的用户体验差得多 —— 放整首意味着每个人都在下整首歌（NAS 上更慢），而且听不出这是「切不出片段」还是「这首歌本来就这么唱」。
+- **不许用 `SKIP` 掩盖功能缺失**：`ffmpeg` 缺失必须是**硬失败**，不许 `skip`、不许 `continue-on-error`；镜像必须同提交加 `RUN apk add --no-cache ffmpeg`（`Dockerfile` 里那一段；`node:22-alpine` 用 `apk`）。**CI 是第二个环境，同一条口径**：`.github/workflows/ci.yml` 在跑测试与冒烟**之前** `apt-get install ffmpeg`（GitHub 的 `ubuntu-latest` 镜像里**没有** ffmpeg —— 2026-12-08 上硬依赖那天，冒烟步骤红在 `[启动失败] 没有可用的 ffmpeg（ffmpeg：spawnSync ffmpeg ENOENT）`，等了 30 秒才报「服务 30 秒内没返回 200」）；装不上就红，**不许**把冒烟步骤改成「没 ffmpeg 就跳过」。**硬失败落在启动那一刻**：起不来的服务比「放整首」的用户体验差得多 —— 放整首意味着每个人都在下整首歌（NAS 上更慢），而且听不出这是「切不出片段」还是「这首歌本来就这么唱」。
 - 探测**只在启动时跑一次**（不许放在请求路径上每次都跑：每请求 fork 一个 ffmpeg ＝ 首声倒退）。
 
 ### 非目标（服务端侧：第 4–9 条）
