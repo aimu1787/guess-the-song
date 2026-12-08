@@ -41,6 +41,7 @@
 ## Consequences
 
 - **服务起不来**：没装 ffmpeg（或 `FFMPEG_PATH` 指错了）⇒ 启动即中文报错 + `exit(1)`。**没有「半残的服务」**。
+- **每一个跑这个服务的环境都得先备好 ffmpeg** —— 镜像（`Dockerfile` 的 `apk add --no-cache ffmpeg`）与 CI（`.github/workflows/ci.yml` 的 `apt-get install ffmpeg`）是同一件事故的两半：2026-12-08 上硬依赖那天，镜像早就装好了，**CI 的 `ubuntu-latest` 没有 ffmpeg** ⇒ 冒烟步骤红在 `[启动失败] 没有可用的 ffmpeg（ffmpeg：spawnSync ffmpeg ENOENT）`，还白等了 30 秒才报「服务 30 秒内没返回 200」。口径：**在环境里装**，不是把检查改成「没 ffmpeg 就跳过」（与 SPEC 里那条「不许 skip / continue-on-error」一致）；冒烟步骤同时改成「进程退了就立刻贴日志」，别再等满超时。
 - **`?info=1` 只有两种体**：`{"total":…,"chorusAt":…}`（歌太短时 `chorusAt` 为 `null`）与分析不出时的 `{"total":null,"chorusAt":null}`。**没有 `clip` 字段** ⇒ 客户端少一个状态（`js/room-page/song.mjs` 的 `plan` 从三种形状变两种）。
 - **房间的音频一律是「歌里的某一段」**：整首请求数恒为 0（这一条以前是「常态 0、降级态 1」，现在是**恒 0**）。切不出来 ⇒ 这一轮不出声。
 - **两个房间动作没了**：`chorus`（副歌起点上报）与 `duration`（歌长上报）⇒ `ACTION_TABLE` **22 → 20**（`js/room/SPEC.md` 的不变量 8 同步改，`server/SPEC.md` 里那处引用同步改）。

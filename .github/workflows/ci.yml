@@ -5,6 +5,11 @@ name: CI
 #   ② test/ 下的单元测试跑一遍 node --test（回归当场红）；
 #   ③ 起 serve.mjs 冒烟：首页返回 200 就收工。
 # 页面级与端到端回归不在 CI 里跑（要本机 Edge 与替身曲库），按各 SPEC 的「## 已知限制」人工核对。
+#
+# 跑之前先装 ffmpeg：它是服务的**硬依赖**（ADR-0046）—— 没有它 `serve.mjs` 直接 exit 1，
+# 冒烟步骤连首页都不会有（GitHub 的 ubuntu-latest 镜像里**没有** ffmpeg）。
+# 口径与 Dockerfile 一致："ffmpeg 缺失不许 skip、不许 continue-on-error" ⇒ 这里装不上就必须红，
+# 不许把冒烟步骤改成"没 ffmpeg 就跳过"。
 
 # main 是发布分支（受保护，只能靠 PR 合入），dev 是开发分支（平时往这儿推）
 # ⇒ 两个分支的推送都要跑这套检查；PR 无论从哪个分支发出来也跑。
@@ -21,6 +26,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      # ffmpeg 是服务的硬依赖（ADR-0046），与 Dockerfile 里的 `apk add ffmpeg` 同一条口径：
+      # 环境里没有它，这一套检查就没有意义（serve.mjs 起不来）。装不上就红，不许 skip。
+      - name: 装 ffmpeg（硬依赖，不是可选）
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ffmpeg
+          command -v ffmpeg || { echo "::error::ffmpeg 没装上 —— 它是服务的硬依赖（ADR-0046）"; exit 1; }
+          ffmpeg -version | head -1
 
       - name: 语法检查（node --check）
         run: |
@@ -40,7 +54,9 @@ jobs:
           HOST: '127.0.0.1'
           DB_PATH: ${{ runner.temp }}/guess-the-song.db
         run: |
-          node serve.mjs &
+          # 服务的日志落到文件：起不来的原因（比如硬依赖缺失）必须能看见，
+          # 不然这里只是一句「30 秒内没返回 200」，看不出是启动失败还是端口不对。
+          node serve.mjs > server.log 2>&1 &
           server_pid=$!
           for i in $(seq 1 30); do
             code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/" || true)
@@ -49,8 +65,15 @@ jobs:
               kill "$server_pid" 2>/dev/null || true
               exit 0
             fi
+            # 进程已经退了就别再等满 30 秒：直接把它的日志贴出来
+            if ! kill -0 "$server_pid" 2>/dev/null; then
+              echo "::error::服务进程已退出（不是还在启动）"
+              cat server.log
+              exit 1
+            fi
             sleep 1
           done
           echo "::error::服务 30 秒内没返回 200"
+          cat server.log
           kill "$server_pid" 2>/dev/null || true
           exit 1
