@@ -2,9 +2,12 @@
 // 参数解析、切片生成、缓存、副歌起点。曲库读取走 server/dav-proxy.mjs 的 davRead；副歌算法走 js/chorus-core.js
 // 的 chorusFromPcm（**不许复制第二份**：服务端与浏览器要同一函数同一组常量，`server/SPEC.md` 的「端点」一节）。顶层零副作用：不读 .env、
 // 不改 process.env、不建目录、不打印、不 spawn；配置、目录与 ffmpeg 探测都在**请求处理时**才做（与 server/env.mjs 一致）。
+//
+// 整曲缓存（ADR-0045）：整首音频先落在 server/song-cache.mjs 管的 CACHE_DIR 里，切片段与算副歌都从那儿来
+// —— 一首歌只下载一次（老口径是切一段下载一次），ffmpeg 也直接读本地文件（输入侧 seek 的老坑因此消失）。
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,6 +15,7 @@ import { Worker } from 'node:worker_threads';
 import { readConfig } from './env.mjs';
 import { davRead } from './dav-proxy.mjs';
 import { analyzePcm } from './clip-analyze.mjs';
+import { createSongCache, readWholeSong, writeAtomic } from './song-cache.mjs';
 import { CHORUS_LEN, CHORUS_V, CLIP_BPS, CLIP_MAX_BYTES } from '../js/chorus-core.js';
 
 // 切片的音频规格（`server/SPEC.md` 的「缓存」一节「常量写一次」的那一组）：码率、字节上限、单段秒数。
@@ -28,6 +32,9 @@ export const CLIP_MAX_SEC = 46;
 export const CLIP_V = 3;
 // info 报告的版本位（`server/SPEC.md` 的「缓存」一节）：进 info 缓存键。
 export const INFO_V = 1;
+// 整曲缓存里的 info 文件用**这个**版本位判新旧（ADR-0045）：文件名是歌名（人认得出来），
+// 版本放文件内容里 ⇒ 改口径（INFO_V / CHORUS_V）就换版本 ⇒ 旧 info 自动作废，不用改名也不用删。
+const INFO_VERSION = `${INFO_V}.${CHORUS_V}`;
 // 副歌分析的超时（毫秒）：分析不出来就报「分析不出」，不许把请求挂死。
 export const ANALYZE_TIMEOUT_MS = 180000;
 // 单次请求允许覆盖的时长上限（秒）：t + d 超过它就是非法请求（400）。
@@ -80,6 +87,24 @@ function config() {
   return cfgCache;
 }
 
+// 整曲缓存（ADR-0045）：第一次用到的时候才建 —— 配置、目录都在请求处理时才碰（顶层零副作用）。
+// 所有状态都在 createSongCache 的闭包里（模块作用域只留一个「还没建」的引用）。
+let songCacheRef = null;
+function songCache() {
+  if (!songCacheRef) {
+    const c = config();
+    songCacheRef = createSongCache({
+      dir: c.cacheDir,
+      // 过期按**最后使用时间**算：多少天没再用过的整曲清掉（默认 300 天）。
+      ttlMs: c.cacheTtlDays * 24 * 60 * 60 * 1000,
+      maxBytes: c.cacheMaxBytes,
+      version: INFO_VERSION,
+      read: readWholeSong,
+    });
+  }
+  return songCacheRef;
+}
+
 // 切片缓存目录：建出来（幂等）。
 export async function ensureClipDir(dir) {
   mkdirSync(dir, { recursive: true });
@@ -96,10 +121,13 @@ export function clipConfig() {
   };
 }
 
-// 缓存文件名：sha1("<rel>|<t>|<d>|<bps>|<rate>|<v>") 的前 24 位 + ".mp3"。键里**不含 sid**（换会话
-// 不重切）；**含采样率**（ffmpeg 的 -ar：一改字节就不同，不进键就会把旧字节当新的发出去）。
-export function clipKey(rel, t, d) {
-  const h = createHash('sha1').update(`${rel}|${t}|${d}|${CLIP_BPS}|${CLIP_RATE}|${CLIP_V}`).digest('hex');
+// 缓存文件名：sha1("<库目录>|<rel>|<t>|<d>|<bps>|<rate>|<v>") 的前 24 位 + ".mp3"。键里**不含 sid**（换会话
+// 不重切）；**含采样率**（ffmpeg 的 -ar：一改字节就不同，不进键就会把旧字节当新的发出去）；
+// **含曲库身份**（ADR-0045）：同一个相对路径在两个曲库里是两首不同的歌（认错一次就是放错歌），
+// 所以库目录（主机_端口_路径）必须进键。
+export function clipKey(sess, rel, t, d) {
+  const lib = songCache().libraryDir(sess);
+  const h = createHash('sha1').update(`${lib}|${rel}|${t}|${d}|${CLIP_BPS}|${CLIP_RATE}|${CLIP_V}`).digest('hex');
   return `${h.slice(0, 24)}.mp3`;
 }
 
@@ -220,7 +248,22 @@ export async function analyze(buf, rate = ANALYZE_RATE) {
     ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-f', 's16le', '-ac', '1', '-ar', String(rate), 'pipe:1'],
     buf, ANALYZE_TIMEOUT_MS,
   );
-  // 「PCM 换算 + 能量包络」是同步重活 ⇒ 放 worker 里跑，别把事件循环堵住（ADR-0041）。
+  return pcmToChorus(pcm, rate);
+}
+
+// 分析一个**本地文件**（ADR-0045：整曲缓存里的那一份）：`-i <文件>` 让 ffmpeg 自己读盘，
+// 不用把整首再搬一遍进内存 —— 整曲缓存存在的意义之一。
+export async function analyzeFile(file, rate = ANALYZE_RATE) {
+  const pcm = await ffmpegRun(
+    ['-hide_banner', '-loglevel', 'error', '-i', file, '-f', 's16le', '-ac', '1', '-ar', String(rate), 'pipe:1'],
+    null, ANALYZE_TIMEOUT_MS,
+  );
+  return pcmToChorus(pcm, rate);
+}
+
+// PCM → { chorusAt, total }：「PCM 换算 + 能量包络」是同步重活 ⇒ 放 worker 里跑，别把事件循环堵住（ADR-0041）。
+// worker 起不来 ⇒ 退回主线程算（慢一点，但出得来结果）。
+async function pcmToChorus(pcm, rate) {
   let r;
   try {
     r = await analyzePcmInWorker(pcm, rate);
@@ -231,29 +274,21 @@ export async function analyze(buf, rate = ANALYZE_RATE) {
   return { chorusAt: r.chorusAt ?? null, total: r.total };
 }
 
-// info 报告的缓存文件名：sha1("<rel>|info|<INFO_V>|<CHORUS_V>") 前 24 位 + ".info.json"。
-// 键里**必须**带 CHORUS_V：改副歌算法不同步抬它，旧 info 会一直喂错的 chorusAt（`server/SPEC.md` 的「缓存」一节最容易踩的坑）。
-export function infoKey(rel) {
-  const h = createHash('sha1').update(`${rel}|info|${INFO_V}|${CHORUS_V}`).digest('hex');
-  return `${h.slice(0, 24)}.info.json`;
+// 副歌分析的入口：源要么是缓存里的**文件路径**（{ path }），要么是刚下回来的**字节**（{ bytes }）。
+// 落盘失败（磁盘满 / 目录不可写）时只有字节 ⇒ 走字节那条老路。
+export async function analyzeSource(src, rate = ANALYZE_RATE) {
+  if (src && src.path) return analyzeFile(src.path, rate);
+  return analyze(src && src.bytes, rate);
 }
 
 // 这一首的 info 缓存里有没有歌长（**精确值**：整首解码算出来的）：命中返回秒数，没有 / 缓存坏了返回 0。
 // 服务端自己拿歌长时用（server/duration.mjs）：命中 ⇒ 精确值（客户端后来说的数一样准）；
 // 不命中 ⇒ 去 ffprobe 探（那是**估计值**，VBR-无 Xing 的 mp3 会偏小 ⇒ 标出来，别拿它换段）。
-export function cachedTotalFor(rel) {
+// info 现在住在整曲缓存里（ADR-0045）⇒ 认歌要带曲库身份（同 rel 在两个库里是两首歌）。
+export function cachedTotalFor(sess, rel) {
   if (!rel) return 0;
-  try {
-    const cached = JSON.parse(readFileSync(join(config().clipDir, infoKey(rel)), 'utf8'));
-    return Math.round(Number(cached.total) || 0);
-  } catch { return 0; }   // 没有缓存 / 缓存坏了：当作「不知道」
-}
-
-// 写文件先写 .part 再 rename（同目录 ⇒ 原子）：不许让读的人看到半个文件。
-function writeAtomic(file, data) {
-  const part = `${file}.part`;
-  writeFileSync(part, data);
-  renameSync(part, file);
+  const info = songCache().readInfo(sess, rel);
+  return Math.round(Number(info && info.total) || 0);
 }
 
 // info 的响应体（`server/SPEC.md` 的「端点」一节）：只有两种形状 —— 算出来了 / 算不出来（都带 total 与 chorusAt）。
@@ -263,34 +298,33 @@ function infoJson(res, obj) {
 }
 
 // 这一首的 info（总长 + 副歌起点）：命中缓存直接给；没有就现算一次并落缓存。
-// read / compute 允许外面塞（测试用），默认走 DAV 整首读取 + ffmpeg 整首解码。
-async function infoFor(rel, sess, read = davRead, compute = analyze) {
-  const cfg = config();
-  const file = join(cfg.clipDir, infoKey(rel));
-  await ensureClipDir(cfg.clipDir);
-  if (existsSync(file)) {
-    try {
-      const cached = JSON.parse(readFileSync(file, 'utf8'));
-      return { total: cached.total ?? null, chorusAt: cached.chorusAt ?? null };
-    } catch { /* 缓存坏了：删掉重算 */ }
-    try { rmSync(file); } catch { /* 删不掉就算了 */ }
-  }
-  const src = Buffer.from(await read(sess, rel));
+// 算 info 需要**整首**：整曲缓存里有就用缓存里的那份，没有就下一次落盘（ADR-0045）——
+// 于是「一首歌只下载一次」：info 与片段共用同一份整曲。
+// read / compute 允许外面塞（测试用），默认走「整曲缓存」+ ffmpeg 整首解码。
+// 响应体**没有 `clip` 字段**（ADR-0046：ffmpeg 是硬依赖，不存在「服务端能不能切」这件事）。
+async function infoFor(rel, sess, read = readWholeSong, compute = analyzeSource) {
+  const cache = songCache();
+  const hit = cache.readInfo(sess, rel);
+  if (hit) return hit;
+  const src = await cache.ensureSong(sess, rel, read);
+  if (!src) return { total: null, chorusAt: null };   // 缓存写不进去又没字节：当作「分析不出来」
   const r = await compute(src);
-  const payload = { total: r.total ?? null, chorusAt: r.chorusAt ?? null };
-  writeAtomic(file, JSON.stringify(payload));
+  const payload = { total: r?.total ?? null, chorusAt: r?.chorusAt ?? null };
+  cache.writeInfo(sess, rel, payload);
   return payload;
 }
 
 // info 的在途（键 → Promise）：**同一首歌同时只算一次** —— 几个玩家一起问、或者服务端后台预热撞上
 // 客户端那一发，都等同一个 Promise：不重复下载整首、不重复整首解码（`server/SPEC.md` 的「缓存」一节）。
+// 键里带曲库身份（ADR-0045）：两个曲库里同名的歌是两首歌，各算各的。
 const infoJobs = new Map();
 export function infoJob(rel, sess, read, compute) {
-  let job = infoJobs.get(rel);
+  const key = `${songCache().libraryDir(sess)}|${rel}`;
+  let job = infoJobs.get(key);
   if (job) return job;
   const p = infoFor(rel, sess, read, compute)
-    .finally(() => { if (infoJobs.get(rel) === p) infoJobs.delete(rel); });
-  infoJobs.set(rel, p);
+    .finally(() => { if (infoJobs.get(key) === p) infoJobs.delete(key); });
+  infoJobs.set(key, p);
   return p;
 }
 
@@ -359,6 +393,10 @@ function sweep() {
   try { for (const f of readdirSync(cfg.clipDir).filter((f) => f.endsWith('.part'))) {
     try { if (now - statSync(join(cfg.clipDir, f)).mtimeMs > PART_TTL_MS) rmSync(join(cfg.clipDir, f)); } catch { /* 已经不在了 */ }
   } } catch { /* 目录不在了 */ }
+  // 旧口径的 info 缓存（*.info.json）搬去整曲缓存了（ADR-0045）⇒ 这里剩下的是死文件，顺手删掉。
+  try { for (const f of readdirSync(cfg.clipDir).filter((f) => f.endsWith('.info.json'))) {
+    try { rmSync(join(cfg.clipDir, f)); } catch { /* 删不掉就算了 */ }
+  } } catch { /* 目录不在了 */ }
   let names = [];
   try { names = readdirSync(cfg.clipDir).filter((f) => f.endsWith('.mp3')); } catch { return; }
   if (names.length <= cfg.clipMaxFiles) return;
@@ -423,7 +461,7 @@ async function writeTempSource(src, rel) {
 //   - ffmpeg 同时最多跑 MAX_CLIP_JOBS 个：再多的排队，不许把机器打满。
 export async function serveClip(req, res, { rel, t, d, sess }) {
   const cfg = config();
-  const file = join(cfg.clipDir, clipKey(rel, t, d));
+  const file = join(cfg.clipDir, clipKey(sess, rel, t, d));
   try {
     await ensureClipDir(cfg.clipDir);
     let buf = null;
@@ -448,23 +486,32 @@ function isPrefetchReq(req) {
 
 // 切一段（带单飞与排队）。同一段已经在切 ⇒ 等它切完，不重复跑 ffmpeg。
 async function cutClip(file, rel, t, d, sess, prefetch) {
-  const key = clipKey(rel, t, d);
+  const key = clipKey(sess, rel, t, d);
   let job = clipJobs.get(key);
   if (!job) {
     job = (async () => {
       await takeClipJob(prefetch);
       try {
-        // 整首读进来才切：NAS 慢一点（等第一个字节超过 5 秒）就掐掉的话，切片直接失败、
-        // 这一段没声音（502，没有片段可取；服务端不再有「放整首」那条降级路）。
-        // 这里放宽到 20 秒（跟 SPEC 里「读文件头 20s」一个口径）。
-        const src = Buffer.from(await davRead(sess, rel, '', 20000));
-        // 落成临时文件再切：ffmpeg 能输入侧 seek ⇒ 不用从歌头解到 t（ADR-0041）。
-        const tmp = await writeTempSource(src, rel);
+        // 整首从哪儿来（ADR-0045）：**整曲缓存**里有就直接用 —— 不再为切一段下载一次整首；
+        // 没有就下一次并落盘（以后切别的段、算 info 都用这一份）。落盘失败（磁盘满 / 目录不可写）
+        // 才退回老路：写临时文件再切。
+        // 下载那一下放宽到 20 秒（跟 SPEC 里「读文件头 20s」一个口径）：NAS 慢一点（等第一个
+        // 字节超过 5 秒）就掐掉的话切片直接失败、这一段没声音（502，没有片段可取 —— 服务端
+        // 不再有「放整首」那条降级路，ADR-0046）。
+        const src = await songCache().ensureSong(sess, rel);
         let out;
-        try {
-          out = await ffmpegClip(tmp, t, d);
-        } finally {
-          await rm(tmp, { force: true }).catch(() => {});
+        if (src && src.path) {
+          // 缓存里的整曲就是本地文件 ⇒ ffmpeg 直接输入侧 seek（ADR-0041），不用再复制一份。
+          out = await ffmpegClip(src.path, t, d);
+        } else {
+          // 退化路径：只有字节（缓存写不进去）⇒ 落成临时文件再切（ffmpeg 能输入侧 seek ⇒ 不用从歌头解到 t）。
+          const bytes = src && src.bytes ? src.bytes : Buffer.from(await davRead(sess, rel, '', 20000));
+          const tmp = await writeTempSource(bytes, rel);
+          try {
+            out = await ffmpegClip(tmp, t, d);
+          } finally {
+            await rm(tmp, { force: true }).catch(() => {});
+          }
         }
         if (out.length < CLIP_MIN_BYTES) throw new Error(`切不出这一段：ffmpeg 只吐了 ${out.length} 字节（低于下限 ${CLIP_MIN_BYTES}，没有音频帧）`);
         // 字节上限：超了就是「切不出来」（502），**不许**静默截断（`server/SPEC.md` 的「缓存」一节的 CLIP_MAX_BYTES）。
