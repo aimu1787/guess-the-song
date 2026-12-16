@@ -37,6 +37,7 @@ export function snapshot(room, pid = '') {
     totalSongs: room.totalSongs,
     tempo: room.tempo || 'mid',   // 猜歌时长档位：short | mid | long（ADR-0023）
     practice: !!room.practice,     // 练习模式标记（ADR-0023）：不是档位，是独立标记
+    playlistName: room.playlistName || '',   // 本局抽歌限定的歌单名（空 = 全部歌曲；ADR-0049）
     segmentMs: room.segmentMs || 0,  // 每段多长
     round: room.round,
     songId: room.songId,
@@ -70,6 +71,8 @@ export function snapshot(room, pid = '') {
     giveUps: [...(room.giveUps || [])],
     guessStartAt: room.guessStartAt || 0,   // 全员一起开播的时刻（服务器时钟）
     segmentIndex: room.segmentIndex || 0,   // 单排模式：现在是第几段（0 起，一首最多 3 段）
+    // 这一首已经放过的各段歌内起点（0 起，最多 3 项）：单排重播 ①②③ 按原起点重放（只放给自己听）
+    segmentStarts: Array.isArray(room.segmentStarts) ? room.segmentStarts.slice(0, 3) : [],
     segmentAt: room.segmentAt || 0,         // 这一段从什么时刻开始放（服务器时钟）
     nextSegmentAt: room.nextSegmentAt || 0, // 下一段什么时候换（服务器时钟）
     // 下一段的歌内起点（服务端提前定好，ADR-0001）：null = 没有下一段；0 = 起点待定（歌长还不知道）

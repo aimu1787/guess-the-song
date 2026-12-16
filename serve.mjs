@@ -21,6 +21,7 @@ import { songDurationFor } from './server/duration.mjs';
 import { PROPFIND_BODY, encodeRel, basicAuth, fetchRetry, readBodySafely, davListFiles, davReadTitle, displayRel } from './server/dav-proxy.mjs';
 // 路由表（4e 搬出）：/version、/dav/*、/scrape、/api/room*、静态兜底全在 server/router.mjs
 import { createRouter } from './server/router.mjs';
+import { createPlaylistsApi } from './server/playlists.mjs';
 // 版本号：全仓库只有 js/version.mjs 这一处手写（ADR-0027）
 import { APP_VERSION } from './js/version.mjs';
 
@@ -29,7 +30,7 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 // 配置与环境（.env 解析 / 端口 / 主机 / DAV_INSECURE / 曲库环境变量 / DB_PATH）在 server/env.mjs。
 // 顺序不能颠倒：loadDotEnv 先把 .env 里的值写进 process.env，readConfig 再读。
 loadDotEnv(root);
-const { port, host, davEnv: DAV_ENV, davEnvOn: DAV_ENV_ON, dbPath: DB_PATH, ffprobePath: FFPROBE_PATH } = readConfig();
+const { port, host, davEnv: DAV_ENV, davEnvOn: DAV_ENV_ON, dbPath: DB_PATH, ffprobePath: FFPROBE_PATH, adminKey: PLAYLIST_ADMIN_KEY } = readConfig();
 
 // ffmpeg 是硬依赖（ADR-0046）：切片音频、info（歌长与副歌起点）都要它。
 // 没有它 ⇒ 服务**起不来**，而不是「起得来但放整首」那种半残状态（探一次就够；探不到就 exit 1）。
@@ -63,6 +64,15 @@ try { store = openStore(DB_PATH); } catch (e) {
   process.exit(1);
 }
 
+// 歌单面（ADR-0049）：建房前要先查/选歌单，所以先建它，再把解析器注入给房间存储
+const playlists = createPlaylistsApi({
+  store,
+  getSession,
+  createSession,
+  sendSessionExpired,
+  adminKey: PLAYLIST_ADMIN_KEY
+});
+
 // 房间存储：组队、拍卖、猜歌、计分、SSE 推送
 const roomStore = createRoomStore({
   createSession,
@@ -95,7 +105,7 @@ const roomStore = createRoomStore({
     }
     return meta;
   }
-}, store);
+}, store, { resolvePlaylist: (sid, id) => playlists.resolvePlaylist(getSession(sid), id) });
 setInterval(() => { roomStore.tick().catch(() => {}); }, 400).unref?.();
 // 上次跑的时候还活着的房间：读回内存（阶段退回大厅，大家重新准备接着打）
 roomStore.restore().then((n) => {
@@ -113,7 +123,9 @@ const router = createRouter({
   sendSessionExpired,
   roomStore,
   root,
-  store          // 纠错面的收件箱（song_corrections 表）跟房间落盘共用同一个库
+  store,         // 纠错面的收件箱（song_corrections 表）跟房间落盘共用同一个库
+  playlists,     // 歌单面（ADR-0049）
+  adminKey: PLAYLIST_ADMIN_KEY
 });
 
 createServer(async (req, res) => {

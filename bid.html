@@ -52,6 +52,13 @@
         <input id="davUser" placeholder="用户名" spellcheck="false" autocomplete="off" />
         <input id="davPass" type="password" placeholder="密码" spellcheck="false" autocomplete="off" />
       </div>
+      <div class="playlistbar" id="playlistBar">
+        <label class="playlist-row" for="playlistSelect">抽歌歌单
+          <select id="playlistSelect"><option value="">全部歌曲</option></select>
+        </label>
+        <button type="button" class="iconbtn" id="btnPlaylistManage" aria-label="管理歌单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+        <span class="playlist-hint" id="playlistHint"></span>
+      </div>
       <span class="songcount-edit" id="gateSongEdit">
         <label class="songcount-row">一局 <input type="number" id="songCount" min="1" max="50" value="10" /> 首歌</label>
       </span>

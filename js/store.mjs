@@ -8,6 +8,8 @@
  *   3) rooms         一个房间一整份 JSON（玩家、比分、第几首、聊天…），重启后房间还能接着来；
  *   4) song_corrections 纠错报告的收件箱（ADR-0022）：曲库里哪首歌被报了什么错、主人改了没有。
  *      一首歌一行（主键 = 曲库根路径 + 曲库内相对路径），再次报告覆盖备注。
+ *   5) 歌单（ADR-0049）：playlists / playlist_songs 存自定义歌单与成员，
+ *      playlist_meta 是曲库元数据的增量扫描缓存（系统歌单的输入，可重建）。
  *
  * 纠错的两层存法（ADR-0022）：报告与「纠过没有」在这张表里，
  * 纠完之后的**最终值**写回曲库的 <文件名>.json（那里打 by:'manual'，比内嵌标签和线上刮削都准）。
@@ -33,6 +35,19 @@ function corrRow(row) {
     source: row.source || 'online',
     createdAt: Number(row.created_at) || 0,
     appliedAt: Number(row.applied_at) || 0
+  };
+}
+
+// 一行自定义歌单 → 对外形状（系统歌单不落这张表，按快照现算）
+function playlistRow(row) {
+  return {
+    libraryKey: row.library_key,
+    id: row.id,
+    name: row.name,
+    nameNorm: row.name_norm,
+    creatorId: row.creator_id || '',
+    createdAt: Number(row.created_at) || 0,
+    updatedAt: Number(row.updated_at) || 0
   };
 }
 
@@ -79,6 +94,34 @@ export function openStore(path = ':memory:') {
       applied_at  INTEGER NOT NULL DEFAULT 0,     -- >0 = 主人手动改过：刮削要跳过这首歌
       PRIMARY KEY (library_key, rel)
     );
+    CREATE TABLE IF NOT EXISTS playlists (
+      library_key TEXT NOT NULL,
+      id          TEXT NOT NULL,
+      name        TEXT NOT NULL,
+      name_norm   TEXT NOT NULL,
+      creator_id  TEXT NOT NULL,
+      created_at  INTEGER NOT NULL,
+      updated_at  INTEGER NOT NULL,
+      PRIMARY KEY (library_key, id),
+      UNIQUE (library_key, name_norm)
+    );
+    CREATE TABLE IF NOT EXISTS playlist_songs (
+      library_key TEXT NOT NULL,
+      id          TEXT NOT NULL,
+      rel         TEXT NOT NULL,
+      added_at    INTEGER NOT NULL,
+      PRIMARY KEY (library_key, id, rel)
+    );
+    CREATE TABLE IF NOT EXISTS playlist_meta (
+      library_key TEXT NOT NULL,
+      rel         TEXT NOT NULL,
+      title       TEXT NOT NULL DEFAULT '',
+      artist      TEXT NOT NULL DEFAULT '',
+      year        INTEGER NOT NULL DEFAULT 0,
+      fingerprint TEXT NOT NULL DEFAULT '', -- 文件/侧车的改动指纹（大小+修改时间）；变了才重读
+      updated_at  INTEGER NOT NULL,
+      PRIMARY KEY (library_key, rel)
+    );
   `);
 
   // chorus_cache 的读写已删（ADR-0046）：副歌起点只由服务端分析整首得出，客户端不再上报。
@@ -114,6 +157,27 @@ export function openStore(path = ':memory:') {
   const qCorrIgnore = db.prepare(
     'UPDATE song_corrections SET status = ? WHERE library_key = ? AND rel = ?'
   );
+
+  const PLAYLIST_COLS = 'library_key, id, name, name_norm, creator_id, created_at, updated_at';
+  const qPlaylistAll = db.prepare(`SELECT ${PLAYLIST_COLS} FROM playlists WHERE library_key = ? ORDER BY created_at, id`);
+  const qPlaylistGet = db.prepare(`SELECT ${PLAYLIST_COLS} FROM playlists WHERE library_key = ? AND id = ?`);
+  const qPlaylistPut = db.prepare(
+    'INSERT INTO playlists (library_key, id, name, name_norm, creator_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  const qPlaylistRename = db.prepare('UPDATE playlists SET name = ?, name_norm = ?, updated_at = ? WHERE library_key = ? AND id = ?');
+  const qPlaylistDel = db.prepare('DELETE FROM playlists WHERE library_key = ? AND id = ?');
+  const qPlaylistTouch = db.prepare('UPDATE playlists SET updated_at = ? WHERE library_key = ? AND id = ?');
+  const qPlaylistSongs = db.prepare('SELECT rel, added_at FROM playlist_songs WHERE library_key = ? AND id = ? ORDER BY added_at, rel');
+  const qPlaylistSongsDel = db.prepare('DELETE FROM playlist_songs WHERE library_key = ? AND id = ?');
+  const qPlaylistSongPut = db.prepare('INSERT OR IGNORE INTO playlist_songs (library_key, id, rel, added_at) VALUES (?, ?, ?, ?)');
+  const qPlaylistSongDelOne = db.prepare('DELETE FROM playlist_songs WHERE library_key = ? AND id = ? AND rel = ?');
+  const qMetaAll = db.prepare('SELECT rel, title, artist, year, fingerprint, updated_at FROM playlist_meta WHERE library_key = ?');
+  const qMetaPut = db.prepare(
+    'INSERT INTO playlist_meta (library_key, rel, title, artist, year, fingerprint, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) '
+    + 'ON CONFLICT(library_key, rel) DO UPDATE SET title = excluded.title, artist = excluded.artist, '
+    + 'year = excluded.year, fingerprint = excluded.fingerprint, updated_at = excluded.updated_at'
+  );
+  const qMetaDel = db.prepare('DELETE FROM playlist_meta WHERE library_key = ? AND rel = ?');
 
   return {
     /** 歌曲稳定 id：Map(rel → songKey) */
@@ -187,6 +251,74 @@ export function openStore(path = ':memory:') {
       const out = new Set();
       for (const row of qCorrApplied.all(String(libraryKey || ''))) out.add(row.rel);
       return out;
+    },
+    /* ---------- 歌单（ADR-0049） ---------- */
+    playlistAll(libraryKey) {
+      return qPlaylistAll.all(String(libraryKey || '')).map(playlistRow);
+    },
+    playlistGet(libraryKey, id) {
+      const row = qPlaylistGet.get(String(libraryKey || ''), String(id || ''));
+      return row ? playlistRow(row) : null;
+    },
+    playlistCreate({ libraryKey, id, name, nameNorm, creatorId }) {
+      const now = Date.now();
+      qPlaylistPut.run(String(libraryKey), String(id), String(name), String(nameNorm || ''), String(creatorId || ''), now, now);
+      return this.playlistGet(libraryKey, id);
+    },
+    playlistRename(libraryKey, id, name, nameNorm) {
+      qPlaylistRename.run(String(name), String(nameNorm || ''), Date.now(), String(libraryKey || ''), String(id || ''));
+      return this.playlistGet(libraryKey, id);
+    },
+    playlistDelete(libraryKey, id) {
+      qPlaylistSongsDel.run(String(libraryKey || ''), String(id || ''));
+      qPlaylistDel.run(String(libraryKey || ''), String(id || ''));
+    },
+    playlistSongs(libraryKey, id) {
+      return qPlaylistSongs.all(String(libraryKey || ''), String(id || '')).map((r) => ({ rel: r.rel, addedAt: Number(r.added_at) || 0 }));
+    },
+    playlistAdd(libraryKey, id, rels) {
+      const now = Date.now();
+      for (const rel of rels || []) qPlaylistSongPut.run(String(libraryKey), String(id), String(rel), now);
+      qPlaylistTouch.run(now, String(libraryKey), String(id));
+    },
+    playlistRemove(libraryKey, id, rels) {
+      for (const rel of rels || []) qPlaylistSongDelOne.run(String(libraryKey), String(id), String(rel));
+      qPlaylistTouch.run(Date.now(), String(libraryKey), String(id));
+    },
+    playlistMetaAll(libraryKey) {
+      return qMetaAll.all(String(libraryKey || '')).map((r) => ({
+        rel: r.rel, title: r.title || '', artist: r.artist || '',
+        year: Number(r.year) || 0, fingerprint: r.fingerprint || '',
+        updatedAt: Number(r.updated_at) || 0
+      }));
+    },
+    playlistMetaUpsert(libraryKey, row) {
+      qMetaPut.run(
+        String(libraryKey), String(row.rel), String(row.title || ''), String(row.artist || ''),
+        Number(row.year) || 0, String(row.fingerprint || ''), Number(row.updatedAt) || Date.now()
+      );
+    },
+    playlistMetaDelete(libraryKey, rel) {
+      qMetaDel.run(String(libraryKey || ''), String(rel || ''));
+    },
+    playlistMetaReplace(libraryKey, rows) {
+      // 整库重扫完成后用一份快照替换：删掉已不在曲库的行，其余 upsert（一个事务）
+      const lib = String(libraryKey || '');
+      db.exec('BEGIN');
+      try {
+        const keep = new Set((rows || []).map((r) => r.rel));
+        for (const old of qMetaAll.all(lib)) {
+          if (!keep.has(old.rel)) qMetaDel.run(lib, old.rel);
+        }
+        for (const row of rows || []) {
+          qMetaPut.run(lib, String(row.rel), String(row.title || ''), String(row.artist || ''),
+            Number(row.year) || 0, String(row.fingerprint || ''), Number(row.updatedAt) || Date.now());
+        }
+        db.exec('COMMIT');
+      } catch (e) {
+        db.exec('ROLLBACK');
+        throw e;
+      }
     },
     close() {
       try { db.close(); } catch { /* 关掉就行 */ }

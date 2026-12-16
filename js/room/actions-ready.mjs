@@ -72,6 +72,7 @@ async function loaded(ctx, room, msg) {
       room.segmentAt = at;
       room.nextSegmentAt = at + room.segmentMs;
       room.segmentIndex = 0;
+      room.segmentStarts = [room.startAt];
       addLog(room, '这首总算加载好了，这一轮从这一刻起算');
       changed = true;
     }
@@ -205,6 +206,7 @@ async function cancelCountdown(ctx, room, msg) {
     room.segmentAt = 0;
     room.nextSegmentAt = 0;
     room.segmentIndex = 0;
+    room.segmentStarts = [];
     room.nextStartAt = null;   // 下一段还没定（ADR-0001：没有下一段）
     room.ready.delete(pid);
     clearParts(room, 'cur');
@@ -239,6 +241,7 @@ async function cancelCountdown(ctx, room, msg) {
     room.round = 1;
     room.startAt = 0;
     room.nextStartAt = null;   // 下一段还没定（ADR-0001：没有下一段）
+    room.segmentStarts = [];
     room.dur = 0;
     room.songId = null;
     room.ready.delete(pid);

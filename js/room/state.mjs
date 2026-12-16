@@ -406,6 +406,9 @@ export function makeRoom(opts = {}) {
     //   null = 没有下一段（已经是最后一段）；0 = 下一段存在但起点待定（歌长还不知道）；
     //   其它 = 下一段从歌里第几秒开始。各端拿同一个值预取，到点直接切。
     nextStartAt: null,
+    // 这一首已经放过的各段歌内起点（0 起，最多 3 项）：单排重播 ① ② ③ 用，
+    // 换段时把当前段写进去；换歌 / 回大厅清空。不落盘（与 segmentAt / nextStartAt 同理）。
+    segmentStarts: [],
     dur: 0,
     claimDeadline: 0,
     claimSeq: { red: 0, blue: 0 },        // 队内选起点的顺序（第一次是队长）

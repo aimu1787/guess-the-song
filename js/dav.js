@@ -40,6 +40,7 @@ export function createDavClient(opts = {}) {
     base: '',
     library: [],
     bag: [],
+    pool: null,          // 歌单抽歌池（rels）；null = 整库随机。空数组也是「歌单是空的」，不回落到整库（ADR-0049）
     metaCache: lsGet(LS_DAV_META) || {},
     scanSkipped: [],
     scraping: false,
@@ -156,9 +157,10 @@ export function createDavClient(opts = {}) {
     return ` · ⚠ 有 ${n} 个像音频但扩展名不对的文件被跳过（例：${one}）—— 复制完成后改成 .flac 之类的正常扩展名就能识别`;
   }
   function pickFile() {
-    if (!c.library.length) return null;
+    const src = c.pool === null ? c.library : c.pool;
+    if (!src.length) return null;
     if (!c.bag.length) {
-      c.bag = c.library.slice();
+      c.bag = src.slice();
       for (let i = c.bag.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [c.bag[i], c.bag[j]] = [c.bag[j], c.bag[i]];
@@ -862,13 +864,13 @@ export function createDavClient(opts = {}) {
   /* ---------- 取一首歌 ---------- */
   async function song(wantRel) {
     await session();
-    if (!c.library.length) {
+    if (!c.library.length && c.pool === null) {
       c.library = await scan();
       lsSet(LS_DAV_LIB, { base: c.base, files: c.library, at: Date.now() });
       if (!c.library.length) throw new Error('曲库里没找到音频文件');
     }
     const rel = wantRel || pickFile();
-    if (!rel) throw new Error('曲库是空的');
+    if (!rel) throw new Error(c.pool !== null ? '这个歌单里没有能播的歌' : '曲库是空的');
     const meta = await songMeta(rel);
     return {
       provider: 'webdav',
@@ -898,6 +900,7 @@ export function createDavClient(opts = {}) {
     lsSet(LS_DAV_SCRAPED, null);
     c.library = [];
     c.bag = [];
+    c.pool = null;
     c.metaCache = {};
     c.sid = null;
   }
@@ -909,6 +912,8 @@ export function createDavClient(opts = {}) {
     set library(v) { c.library = v; },
     get bag() { return c.bag; },
     set bag(v) { c.bag = v; },
+    get pool() { return c.pool; },
+    setPool(rels) { c.pool = rels === null || rels === undefined ? null : Array.from(new Set(rels)); c.bag = []; },
     get metaCache() { return c.metaCache; },
     get scraping() { return c.scraping; },
     /** 曲库里主人手动纠过的歌（相对路径）：刮削要跳过它们 */

@@ -687,3 +687,55 @@
   .rel-issue{ margin-left:6px; font-size:12px; color:var(--accent); text-decoration:none; }
   .rel-issue:hover{ text-decoration:underline; }
   .rel-foot{ display:flex; justify-content:flex-end; gap:8px; }
+
+/* ================= 歌单（ADR-0049） ================= */
+.playlistbar{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 4px; padding:8px 10px; border:1px solid var(--hair); border-radius:12px; background:var(--surface); }
+.playlistbar[hidden]{ display:none; }
+.playlistbar .playlist-row{ display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); flex:1 1 220px; min-width:0; }
+.playlistbar select{ flex:1; min-width:0; font-size:13px; padding:6px 8px; border-radius:9px; border:1px solid var(--hair); background:var(--field); color:var(--ink); font-family:inherit; }
+.playlistbar button{ font-size:13px; border-radius:9px; }
+.playlistbar .iconbtn{ padding:0; }
+.playlist-hint{ font-size:12px; color:var(--muted); flex-basis:100%; }
+.playlist-hint:empty{ display:none; }
+.playlist-hint.err{ color:var(--err); }
+
+.plmodal{ position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; padding:16px; background:var(--veil); backdrop-filter:blur(3px); -webkit-backdrop-filter:blur(3px); }
+.plmodal[hidden]{ display:none; }
+.plmodal-card{ width:min(820px,100%); max-height:84vh; display:flex; flex-direction:column; border-radius:16px; border:1px solid var(--ring); background:var(--surface); box-shadow:var(--shadow-strong); overflow:hidden; }
+.plmodal-head{ display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--hair); }
+.plmodal-head b{ font-size:16px; }
+.plmodal-scan{ flex:1; font-size:12px; color:var(--muted); text-align:right; }
+.plmodal-cols{ display:grid; grid-template-columns:300px 1fr; min-height:0; flex:1; }
+@media (max-width:640px){ .plmodal-cols{ grid-template-columns:1fr; overflow:auto; } }
+.plmodal-left{ padding:12px; border-right:1px solid var(--hair); display:flex; flex-direction:column; gap:8px; min-height:0; overflow:auto; }
+.plmodal-right{ padding:12px 14px; min-height:0; overflow:auto; }
+.plmodal-new, .pl-rename{ display:flex; gap:6px; }
+.plmodal input[type=text]{ flex:1; min-width:0; font-size:13px; padding:7px 9px; border-radius:9px; border:1px solid var(--hair); background:var(--field); color:var(--ink); font-family:inherit; }
+.plmodal-new input[type=text], .pl-rename input[type=text]{ min-width:180px; }
+.pl-search input[type=text]{ width:100%; box-sizing:border-box; }
+.plmodal button{ font-size:12px; padding:6px 9px; border-radius:9px; cursor:pointer; }
+.plmodal button.iconbtn{ padding:0; }
+.iconbtn.danger{ color:var(--err); }
+.iconbtn.danger:hover{ color:var(--err); background:var(--err-soft, rgba(156,47,31,.12)); }
+.plmodal-err{ min-height:16px; margin:0; font-size:12px; color:var(--err); }
+.plmodal-list{ list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:4px; }
+.pl-row{ display:flex; align-items:center; gap:4px; border-radius:9px; }
+.pl-row.active{ background:var(--accent-fill, rgba(217,139,58,.14)); }
+.pl-open{ flex:1; display:flex; align-items:center; gap:6px; text-align:left; background:none; border:none; color:var(--ink); padding:7px 8px; border-radius:9px; font-size:13px; }
+.pl-name{ flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.pl-count{ color:var(--muted); font-size:11px; }
+.pl-badge{ font-size:10px; padding:1px 5px; border-radius:999px; border:1px solid var(--hair); color:var(--muted); }
+.pl-detail-head{ display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+.pl-detail-head b{ font-size:15px; }
+.pl-head-gap{ flex:1; }
+.pl-group{ font-size:11px; color:var(--muted); padding:8px 4px 3px; list-style:none; }
+.pl-group:first-child{ padding-top:2px; }
+.pl-danger{ color:var(--err); border-color:var(--err-line); margin:6px 0; }
+.pl-danger:hover{ color:var(--err); background:var(--err-soft, rgba(156,47,31,.12)); }
+.pl-songs, .pl-search-results{ list-style:none; margin:8px 0 0; padding:0; display:flex; flex-direction:column; gap:4px; }
+.pl-song{ display:flex; align-items:center; gap:8px; font-size:13px; padding:5px 6px; border-radius:8px; border:1px solid transparent; }
+.pl-song.missing{ opacity:.6; }
+.pl-song-name{ flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.pl-missing{ font-size:11px; color:var(--err); border:1px solid currentColor; border-radius:999px; padding:0 5px; margin-left:6px; }
+.pl-search{ margin-top:12px; padding-top:10px; border-top:1px dashed var(--hair); }
+.pl-empty{ font-size:13px; color:var(--muted); padding:6px; }

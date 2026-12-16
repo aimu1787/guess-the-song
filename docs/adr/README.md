@@ -55,7 +55,8 @@
 | 0047 | 开局放后台跑：点「准备」立刻返回，曲库检查在后台；那不到一秒里给一层「正在开局…」遮罩 | `0047-background-the-start-so-ready-returns-immediately.md` |
 | 0048 | 一首歌读不出来：请求路径用 DAV 给的那一段（非 UTF-8 文件名不再双重编码）、抽到读不出来的换一首、客户端 502 不再重试、`tools/library-check.mjs` 体检 | `0048-one-unreadable-song-must-not-become-a-round.md` |
 
-**下一个可用号：0049。**
+| 0049 | 歌单存服务端共享、按曲库键归属；建房那一刻快照进房间 | `0049-playlists-are-server-shared-and-snapshotted-into-rooms.md` |
+**下一个可用号：0050。**
 
 ## 怎么取号
 

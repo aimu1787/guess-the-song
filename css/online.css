@@ -144,8 +144,13 @@
   .bottombar .bidbtn{ flex:0 0 auto; min-width:62px; padding:9px 8px 6px; font-size:17px; }
   .bottombar .bidbtn small{ font-size:10px; }
   .bottombar .mid-note{ font-size:11.5px; opacity:.85; max-width:220px; }
-  .replaybtn{ width:34px; height:34px; flex:0 0 auto; padding:0; border-radius:10px; border:1px solid var(--accent-line); background:var(--accent-soft); color:var(--accent); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
-  .replaybtn svg{ width:18px; height:18px; fill:currentColor; display:block; }
+  .replaybtns{ display:inline-flex; gap:4px; grid-column:1; grid-row:1; }
+  /* 容器的 [hidden] 守卫：display:inline-flex 会盖过 hidden 属性 */
+  .replaybtns[hidden]{ display:none; }
+  .replaybtn{ position:relative; width:34px; height:34px; flex:0 0 auto; padding:0; border-radius:10px; border:1px solid var(--accent-line); background:var(--accent-soft); color:var(--accent); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+  /* 重播图标中间那颗数字（①②③）：不占图标本身的大小 */
+  .replaynum{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-family:inherit; font-size:9px; font-weight:700; line-height:1; pointer-events:none; }
+  .replaybtn svg{ width:22px; height:22px; fill:currentColor; display:block; }
   .replaybtn:hover{ background:var(--accent-soft-hi); }
   /* 重播期间同队的人点不了：灰掉，等这一段放完再加 2 秒 */
   .replaybtn:disabled{ opacity:.38; cursor:not-allowed; background:var(--accent-soft); }
@@ -193,11 +198,15 @@
   .guessform input{ min-width:0; font-size:16px; padding:10px 12px; border-radius:10px; border:1px solid var(--hair); background:var(--field); color:var(--ink); }
   /* 只给「猜」这一个按钮上实心色 —— 用 .guessform button 会连重播（.replaybtn）
      一起刷成实心、还把它的 34px 方框挤成 2px 内容宽，图标就看不见了 */
-  .guessform .guessbtn{ padding:10px 16px; border-radius:10px; border:1px solid var(--accent-line); background:var(--accent-fill); color:var(--on-accent); font-family:inherit; font-weight:700; font-size:14px; line-height:1; cursor:pointer; }
+  /* 高度 / 圆角与「放弃」和 ①②③ 重播按钮对齐（30px / 9px），整条猜歌按钮一样高 */
+  .guessform .guessbtn{ padding:8px 16px; border-radius:9px; border:1px solid var(--accent-line); background:var(--accent-fill); color:var(--on-accent); font-family:inherit; font-weight:700; font-size:12px; line-height:1; cursor:pointer; }
   .guessform .guessbtn:hover:not(:disabled){ filter:brightness(1.08); }
   .guessform .guessbtn:disabled{ opacity:.4; cursor:not-allowed; }
   /* 重播按钮在网格第一列：保持自己的方框和图标尺寸，不被上面那条规则波及 */
-  .guessform .replaybtn{ padding:0; width:34px; height:34px; }
+  /* 单排重播按钮：高度、圆角与「放弃」一致（30px / 9px），只把里面的图标放大 */
+  .guessform .replaybtn{ padding:0; width:30px; height:30px; border-radius:9px; }
+  .guessform .replaybtn svg{ width:22px; height:22px; }
+  .guessform .replaynum{ font-size:9px; }
   /* 猜歌结果：整页遮罩 + 大字结果，2 秒后自己消失 */
   /* 结算浮层：两队总分 + 每队里每个人的得分排名 */
   .settleveil{ position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; background:var(--veil); backdrop-filter:blur(4px); padding:16px; }
@@ -222,7 +231,9 @@
   .settle-rank li.me{ background:var(--accent-soft); border-radius:9px; padding:5px 7px; margin:0 -7px; border-bottom-color:transparent; }
   .settle-rank li:last-child{ border-bottom:none; }
   .settle-rank .rk-no{ width:18px; flex:0 0 auto; opacity:.5; }
-  .settle-rank .rk-name{ flex:1 1 auto; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .settle-rank .rk-who{ flex:1 1 auto; display:flex; align-items:center; gap:5px; min-width:0; }
+  .settle-rank .rk-name{ flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .settle-rank .rk-again{ flex:0 0 auto; font-size:11px; padding:1px 6px; border-radius:999px; border:1px solid var(--accent-line, var(--hair)); color:var(--accent); background:var(--accent-soft); }
   .settle-rank .rk-pt{ flex:0 0 auto; font-weight:700; color:var(--ink); }
   .settle-rank .rk-me{ color:var(--accent); }
   .settle-actions{ display:flex; gap:10px; justify-content:center; margin-top:18px; flex-wrap:wrap; }

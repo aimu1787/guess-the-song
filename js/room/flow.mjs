@@ -308,6 +308,7 @@ export function createFlow(ctx) {
     if (prepared && prepared.startAt > 0) {
       if (room.startAt > 0) return false;         // 已经定过了（别改）
       room.startAt = prepared.startAt;
+      room.segmentStarts = [room.startAt];
       room.dur = room.soloDur;
       // 第二段：备好的就用备好的；没备好（那时候歌长还没问出来）就现在定
       room.nextStartAt = prepared.nextStartAt > 0 ? prepared.nextStartAt : nextSegmentStart(room);
@@ -318,13 +319,14 @@ export function createFlow(ctx) {
     }
     if (!room.songDuration) {
       // 歌长还不知道：第一段和下一段的起点都待定（0 —— 不是「没有下一段」）
-      if (!room.startAt) { room.nextStartAt = 0; room.thirdStartAt = 0; }
+      if (!room.startAt) { room.nextStartAt = 0; room.thirdStartAt = 0; room.segmentStarts = []; }
       return false;         // 等歌长读出来再来一次（ADR-0046：服务端自己等，客户端不再上报）
     }
     if (room.startAt > 0) return false;         // 已经定过了（客户端可能已经按它预取过，别改）
     const sec = randomStartSec(room.songDuration);
     if (!sec) return false;
     room.startAt = sec;
+    room.segmentStarts = [sec];
     // 这一段有多长：客户端算片段窗口要用（不然窗口是「0 秒起、1 秒长」的占位片段）
     room.dur = room.soloDur;
     // 第二段一起定好：客户端在倒计时里两段都取，开播与第一次换段都不用等
@@ -373,6 +375,7 @@ export function createFlow(ctx) {
     room.ready.clear();   // 大厅里的「准备」到此为止，后面副歌里要重新点
     // 一题分几段、每段多长，走房间自己的猜歌时长档位（长档 60/20、中档 45/15、短档 30/10）
     room.segmentIndex = 0;
+    room.segmentStarts = [sec];
     room.segmentAt = room.guessStartAt;
     room.nextSegmentAt = room.guessStartAt + room.segmentMs;
     // 下一段的歌内起点现在就定好，随快照一起下发（ADR-0001）
@@ -404,6 +407,9 @@ export function createFlow(ctx) {
     // 这一段从哪开始：用开始时就定好的那个（0 = 起点待定 ⇒ 从头放；null = 不该发生，兜底重随机）
     const pre = room.nextStartAt;
     room.startAt = (pre === null || pre === undefined) ? randomStartSec(room.songDuration) : pre;
+    // 记下这一段原本的起点：单排的 ①②③ 重播要按原起点重放已经放过的段
+    room.segmentStarts = Array.isArray(room.segmentStarts) ? room.segmentStarts : [];
+    room.segmentStarts[room.segmentIndex] = room.startAt;
     // 下一段的起点接着提前定好（ADR-0039：三段起点一起定 ⇒ 下一段就是「再下一段」那份）
     const third = room.thirdStartAt;
     room.nextStartAt = (third === null || third === undefined || third === 0)
@@ -422,6 +428,8 @@ export function createFlow(ctx) {
     const sec = randomStartSec(room.songDuration);
     if (!sec) return { changed: false };
     room.startAt = sec;
+    room.segmentStarts = Array.isArray(room.segmentStarts) ? room.segmentStarts : [];
+    room.segmentStarts[room.segmentIndex || 0] = sec;
     room.segmentAt = now + SOLO_SWITCH_LEAD_MS;
     room.nextSegmentAt = Math.min(room.segmentAt + room.segmentMs, room.guessDeadline || room.segmentAt + room.segmentMs);
     // 这一段的起点换了，下一段的也得跟着重算（ADR-0001）：

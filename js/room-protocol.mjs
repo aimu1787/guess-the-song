@@ -12,7 +12,7 @@ export const COUNTDOWN_MS = 3000;    // 全员准备好后的开场倒计时
 export const CLAIM_MS = 30000;       // 选起点的时限
 export const MAX_ROUNDS = 3;         // 每首歌最多猜三轮
 export const DEFAULT_SONGS = 10;     // 一局默认十首歌
-export const SOLO_DEFAULT_SONGS = 21; // 单排模式一局默认二十一首
+export const SOLO_DEFAULT_SONGS = 10; // 单排模式一局默认十首
 export const SOLO_DEFAULT_DUR = 3;   // 单排模式每首默认播 3 秒
 // 单排模式不再有「最多几个人算结束」：房里在线的人都答对才结束这一首
 // 等「歌长上报 + 在线的人都把音频取到本机」最多等这么久。以前是 12 秒，
