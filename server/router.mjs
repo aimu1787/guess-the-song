@@ -18,6 +18,7 @@ import { readBody, proxyDav } from './dav-proxy.mjs';
 import { SCRAPE_SOURCES, scrapeOrderFor, scrapeThrottle, sourceBroken, markSourceBroken } from './scrape.mjs';
 import { handleRoomHttp } from './rooms-http.mjs';
 import { createCorrectionsApi } from './corrections.mjs';
+import { createPlaylistsApi } from './playlists.mjs';
 import { serveStatic } from './static.mjs';
 
 // 路由表工厂：注入运行时依赖，返回 { handle(req, res) }。
@@ -30,12 +31,14 @@ import { serveStatic } from './static.mjs';
 //   · true  → 已消费；
 //   · false → 没消费，继续往下匹配（只有 /api/room* 一种：
 //              path 形如 /api/rooms 时 roomStore.handle 自己返回 false → 落静态文件段）。
-export function createRouter({ version, davEnv, davEnvOn, createSession, dropSession, getSession, sendSessionExpired, roomStore, root, store }) {
+export function createRouter({ version, davEnv, davEnvOn, createSession, dropSession, getSession, sendSessionExpired, roomStore, root, store, playlists = null, adminKey = '' }) {
   // /dav/<sid>/<路径>：sid 是 32 位小写十六进制（与搬迁前同一条正则）
   const DAV_SID_RE = /^\/dav\/([0-9a-f]{32})(\/.*)?$/;
 
   // 纠错面：报告的收件箱 + 曲库主人的处理台（依赖一律形参注入）
   const corrections = createCorrectionsApi({ store, roomStore, getSession, sendSessionExpired });
+  // 歌单面（ADR-0049）：/api/playlists*（系统/自定义歌单、曲库元数据增量扫描）
+  const playlistApi = playlists || createPlaylistsApi({ store, getSession, createSession, sendSessionExpired, adminKey });
 
   // 顺序表：与搬迁前 serve.mjs 的分支顺序逐字一致（自上而下，先匹配先处理）。
   const routes = [
@@ -207,6 +210,15 @@ export function createRouter({ version, davEnv, davEnvOn, createSession, dropSes
         let body = {};
         try { body = JSON.parse((await readBody(req)).toString('utf-8') || '{}'); } catch { body = {}; }
         await corrections.ignore(req, res, body);
+        return true;
+      }
+    },
+    {
+      id: '/api/playlists*',
+      // 歌单面（ADR-0049）：/api/playlists 与 /api/playlists/<...> 都在这个路由里分派
+      match: (pathname) => pathname === '/api/playlists' || pathname.startsWith('/api/playlists/'),
+      handle: async ({ req, res, url }) => {
+        await playlistApi.handle(req, res, url);
         return true;
       }
     },

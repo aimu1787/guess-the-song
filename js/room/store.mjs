@@ -59,6 +59,8 @@ export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
       davState: room.davState,
       davCfg: room.davCfg || null,
       nameOrder: room.nameOrder || 'artist',
+      playlistId: room.playlistId || '',
+      playlistName: room.playlistName || '',
       chat: room.chat.slice(-50),
       log: room.log.slice(-30)
     };
@@ -143,6 +145,8 @@ export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
       room.davState = rec.davState || room.davState;
       room.davCfg = rec.davCfg || null;
       room.nameOrder = rec.nameOrder === 'title' ? 'title' : 'artist';
+      room.playlistId = rec.playlistId || '';
+      room.playlistName = rec.playlistName || '';
       room.chat = Array.isArray(rec.chat) ? rec.chat : [];
       room.log = Array.isArray(rec.log) ? rec.log : [];
       room.phase = 'lobby';
@@ -156,7 +160,8 @@ export function createPersist({ store, rooms, makeRoom, snapshot, dav }) {
           const s = await dav.createSession(rec.davCfg || undefined);
           room.sid = s.sid;
           const files = await dav.listFiles(s.sid);
-          if (Array.isArray(files) && files.length) room.library = files;
+          // 选了歌单的局：library 是建房快照，重连曲库不覆盖它（ADR-0049）
+          if (!rec.playlistId && Array.isArray(files) && files.length) room.library = files;
           room.davState = { status: 'ok', count: room.library.length, error: '', at: Date.now() };
         } catch (e) {
           room.sid = null;

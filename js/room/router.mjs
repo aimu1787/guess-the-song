@@ -82,6 +82,26 @@ export function createRouter(ctx) {
         return true;
       }
 
+      // 歌单（ADR-0049）：建房那一刻把成员快照进房间，整局抽歌池固定；
+      // 歌单里没有能播的歌就拒绝建房，绝不悄悄回落整库。
+      let playlistId = '';
+      let playlistName = '';
+      let pool = probe.files;
+      if (body?.playlistId) {
+        const pl = ctx.resolvePlaylist ? ctx.resolvePlaylist(sid, String(body.playlistId)) : null;
+        if (!pl) {
+          json(res, 400, { ok: false, error: '歌单不存在' });
+          return true;
+        }
+        const set = new Set(probe.files);
+        pool = pl.rels.filter((rel) => set.has(rel));
+        if (!pool.length) {
+          json(res, 400, { ok: false, error: `这个歌单里没有能播的歌` });
+          return true;
+        }
+        playlistId = pl.id;
+        playlistName = pl.name;
+      }
       const room = ctx.makeRoom({
         totalSongs: body?.totalSongs,
         soloDur: body?.soloDur,
@@ -93,9 +113,12 @@ export function createRouter(ctx) {
       room.sid = sid;
       room.davCfg = body?.dav || null;   // 重启后要拿它重新连一次曲库
       room.nameOrder = body?.nameOrder === 'title' ? 'title' : 'artist';   // 页面按曲库约定的文件名次序传过来
-      room.library = probe.files;
+      room.library = pool;
+      room.playlistId = playlistId;
+      room.playlistName = playlistName;
       room.davState = { status: probe.status, count: probe.count, error: probe.error, at: probe.at };
       addLog(room, `曲库连上了，一共 ${probe.count} 首`);
+      if (playlistId) addLog(room, `抽歌范围：歌单「${playlistName}」（${pool.length} 首）`);
       const r = ctx.flow.join(room, { name, side: body?.side, clientId: body?.clientId });
       if (!r.ok) {
         // 进不去就把刚建的房子拆掉：不能留一个没人住的空房在那儿占着房号

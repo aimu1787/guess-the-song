@@ -48,8 +48,15 @@
         <input id="davUser" placeholder="用户名" spellcheck="false" autocomplete="off" />
         <input id="davPass" type="password" placeholder="密码" spellcheck="false" autocomplete="off" />
       </div>
+      <div class="playlistbar" id="playlistBar">
+        <label class="playlist-row" for="playlistSelect">抽歌歌单
+          <select id="playlistSelect"><option value="">全部歌曲</option></select>
+        </label>
+        <button type="button" class="iconbtn" id="btnPlaylistManage" aria-label="管理歌单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+        <span class="playlist-hint" id="playlistHint"></span>
+      </div>
       <span class="songcount-edit" id="gateDurEdit">
-        <label class="songcount-row">一局 <input type="number" id="songCount" min="1" max="100" value="21" /> 首歌</label>
+        <label class="songcount-row">一局 <input type="number" id="songCount" min="1" max="100" value="10" /> 首歌</label>
         <label class="songcount-row" for="soloTempo">猜歌时长
           <!-- 选项由 boot.mjs 按服务端的档位表（js/room-protocol.mjs 的 SOLO_TEMPOS）填：
                秒数不在这儿抄一份，抄了就多一份可能对不上的真相（ADR-0023） -->
@@ -109,7 +116,7 @@
         <ul class="members" id="lmembers"></ul>
       </div>
     </div>
-    <p class="songcount-view" id="songCountView">一局 21 首 · 猜歌时长 中（45 秒）· 片段时长 中（每段 3 秒）</p>
+    <p class="songcount-view" id="songCountView">一局 10 首 · 猜歌时长 中（45 秒）· 片段时长 中（每段 3 秒）</p>
     <p class="dav-state" id="davState">曲库：还没检查</p>
     <div class="lobby-actions">
       <button class="primary" id="btnReady">准备</button>
@@ -238,9 +245,20 @@
 <div class="bottombar" id="bottombar" hidden>
   <div class="panel" id="panelGuess" hidden>
     <form class="guessform" id="guessForm">
-      <button type="button" class="replaybtn" id="btnReplay" hidden aria-label="重播这一段">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2.2L7.3 6l4.7 3.8V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg>
-      </button>
+      <div class="replaybtns" id="btnReplay" hidden>
+        <button type="button" class="replaybtn" id="btnReplay1" data-seg="0" hidden aria-label="重播第 1 段">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2.2L7.3 6l4.7 3.8V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg>
+          <span class="replaynum" aria-hidden="true">1</span>
+        </button>
+        <button type="button" class="replaybtn" id="btnReplay2" data-seg="1" hidden aria-label="重播第 2 段">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2.2L7.3 6l4.7 3.8V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg>
+          <span class="replaynum" aria-hidden="true">2</span>
+        </button>
+        <button type="button" class="replaybtn" id="btnReplay3" data-seg="2" hidden aria-label="重播第 3 段">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5V2.2L7.3 6l4.7 3.8V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/></svg>
+          <span class="replaynum" aria-hidden="true">3</span>
+        </button>
+      </div>
       <input id="guessInput" maxlength="60" placeholder="这首歌叫什么？" autocomplete="off" />
       <p class="guess-note" id="guessTitle">听歌猜名</p>
       <button class="guessbtn" id="btnGuess">猜</button>

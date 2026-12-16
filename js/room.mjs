@@ -64,7 +64,7 @@ export function judgeGuess(guess, title, artist) {
   return false;
 }
 
-export function createRoomStore(dav, store = null) {
+export function createRoomStore(dav, store = null, opts = {}) {
   const rooms = new Map();
   // 缓存的归属（阶段 3 · 3c-1）：
   //   · durationCache 是**状态** → 在这里建（房间活多久它活多久），
@@ -112,6 +112,7 @@ export function createRoomStore(dav, store = null) {
     songs: null,               // createSongs(ctx) 的返回值（下面装配）
     flow: null,                // 3c-2 装配 js/room/flow.mjs 时覆盖
     game: null,                // 3c-2 装配 js/room/game.mjs 时覆盖
+    resolvePlaylist: opts.resolvePlaylist || null,   // 建房时按 playlistId 取歌单快照（ADR-0049）
   };
   // 选歌族（曲库选择 / 校验 / 抽歌 + 三个缓存的用法）搬到了 js/room/songs.mjs。
   const songs = createSongs(ctx);

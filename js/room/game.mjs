@@ -120,6 +120,7 @@ export function createGame(ctx) {
     // ⇒ 这一首的下一段起点算不出来（null）⇒ 客户端在倒计时里取不到下一段，
     // 副歌片段插到下一段前面，换段那一刻还得现取（音乐有空档）。
     room.segmentIndex = 0;
+    room.segmentStarts = [];
     if (room.mode === 'solo') {
       room.phase = 'starting';
       room.startDeadline = now + SOLO_START_WAIT_MS;

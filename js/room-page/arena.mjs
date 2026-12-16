@@ -142,7 +142,8 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     els.readyLine.textContent = blocker || `已准备 ${readyNum}/${allNum} 人${readyNum >= allNum ? ' —— 马上开始' : '，大家都点「准备」就开始'}`;
     els.readyLine.classList.toggle('on', readyNum > 0);
     // 歌曲数和每首播放时长只在建房时设定，房里谁都不能改，大家看的都是同一行字
-    els.songCountView.textContent = view.lobbySongCount ? view.lobbySongCount(s) : '';
+    const countLine = view.lobbySongCount ? view.lobbySongCount(s) : '';
+    els.songCountView.textContent = countLine + (s.playlistName ? ` · 歌单「${s.playlistName}」` : '');
     renderDavState(s.dav || { status: 'unknown', count: 0, error: '' });
   }
 
@@ -224,6 +225,13 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     // 输入框刚被清空 = 进了新的一首 / 新的一轮 ⇒ 这一首这一轮的输入历史也跟着清
     if (dom.focusGuessInput(s, { els })) guessHistory.reset();
     els.btnReplay.hidden = !g.canGuess;
+    // 单排 ①②③：只露出已经放到的那几段（第 1 段开始出 ①，第 2 段开始出 ②，以此类推）
+    if (els.btnReplay1) {
+      const shown = g.replaySegs || 0;
+      [els.btnReplay1, els.btnReplay2, els.btnReplay3].forEach((b, i) => {
+        if (b) b.hidden = !g.canGuess || i >= shown;
+      });
+    }
     els.btnGiveUp.hidden = !g.canGuess;
     els.btnGiveUp.disabled = !!g.giveDisabled;
     els.btnGiveUp.textContent = `放弃（${g.gaveN}/${g.totalN}）`;
@@ -275,9 +283,9 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
         ${t.score === null || t.score === undefined ? '' : `<div class="st-score">${t.score} 分</div>`}
         ${t.win === null || t.win === undefined ? '' : `<div class="st-win">${t.win}</div>`}
       </div>`).join('');
-    els.settleCols.innerHTML = (st.cols || []).map((c) => `<div class="settle-col"><h3>${escapeHtml(c.title)}</h3><ul class="settle-rank">${settleRows(c)}</ul></div>`).join('');
-    // 表态：等大家都选完就重开
+    // 表态：等大家都选完就重开（排名表里要用 votes 给选了「再来一局」的人挂标记）
     const rm = s.rematch || { myVote: '', again: 0, quit: 0, waiting: 0, total: 0 };
+    els.settleCols.innerHTML = (st.cols || []).map((c) => `<div class="settle-col"><h3>${escapeHtml(c.title)}</h3><ul class="settle-rank">${settleRows(c, rm.votes || {})}</ul></div>`).join('');
     els.btnRematch.disabled = rm.myVote === 'again';
     els.btnRematch.textContent = rm.myVote === 'again' ? '已选择再来一局 ✓' : '再来一局';
     els.btnQuitGame.disabled = rm.myVote === 'quit';
@@ -285,13 +293,18 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     els.btnQuitGame.textContent = quitLabel(s, Date.now() + clockSkewOf(s));
   }
 
-  function settleRows(col) {
+  function settleRows(col, votes = {}) {
     if (!col.rows || !col.rows.length) return `<li style="opacity:.55">${col.empty || '没有人得分'}</li>`;
-    return col.rows.map((r) => `<li class="${r.me ? 'me' : ''}">
+    return col.rows.map((r) => {
+      const again = r.id && votes[r.id] === 'again';
+      return `<li class="${r.me ? 'me' : ''}">
         <span class="rk-no">${r.rank}</span>
-        <span class="rk-name${r.me ? ' rk-me' : ''}">${escapeHtml(r.name)}</span>
+        <span class="rk-who${r.me ? ' rk-me' : ''}">
+          <span class="rk-name">${escapeHtml(r.name)}</span>${again ? '<span class="rk-again">✓ 再来一局</span>' : ''}
+        </span>
         <span class="rk-pt">${r.points} 分${r.sub ? `<span class="rk-sub">${r.sub}</span>` : ''}</span>
-      </li>`).join('');
+      </li>`;
+    }).join('');
   }
 
   /* ================= 猜歌提交 ================= */
@@ -468,6 +481,8 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
       const nowPoints = s.nowPoints || (ladderOf(roundMs)[0] || { points: 1 }).points;
       return {
         canGuess,
+        // ①②③ 各对应已经放过的第几段（0 起）：当前段也算「已经放到」
+        replaySegs: canGuess ? Math.min(3, (s.segmentIndex || 0) + 1) : 0,
         canType: canGuess && !already && !myGive,
         giveDisabled: !canGuess || already,
         gaveN,
@@ -524,7 +539,7 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
           title: '个人排名',
           empty: '这一局没人猜对',
           rows: all.map((x) => ({
-            me: x.id === meId(), rank: x.rank, name: x.name, points: x.points,
+            id: x.id, me: x.id === meId(), rank: x.rank, name: x.name, points: x.points,
             // 总用时：答对那几回的用时之和（同分时排先后；一次没答对的人不写这一项）
             // 已离场的人（ADR-0032）：他不在房间里了，但分还在这一局里 —— 标出来
             sub: `${x.left ? '已离场 · ' : ''}` + (x.correct > 0
@@ -633,7 +648,7 @@ export function createBidView({ els, pid, mySide, randomStart, syncClaimButtons 
           title: `${t.name} · 个人排名`,
           empty: '没有人得分',
           rows: list.map((x) => ({
-            me: x.id === meId(), rank: x.rank, name: x.name, points: x.points,
+            id: x.id, me: x.id === meId(), rank: x.rank, name: x.name, points: x.points,
             sub: x.left ? '已离场' : '',
           })),
         };

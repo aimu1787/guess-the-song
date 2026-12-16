@@ -29,7 +29,8 @@ import { $ } from './dom.mjs';
 import { collectSoloEls, collectBidEls } from './els.mjs';
 import { createRoomPage } from './page.mjs';
 import { clockSkewOf } from './clock.mjs';
-import { ssGet, ssSet, SS_ROOM, SS_PID, SS_SIDE, SS_SECRET, LS_NAME, LS_GUIDE_SEEN } from './storage.mjs';
+import { ssGet, ssSet, SS_ROOM, SS_PID, SS_SIDE, SS_SECRET, LS_NAME, LS_GUIDE_SEEN, clientId } from './storage.mjs';
+import { createPlaylistsUI } from '../playlists.mjs';
 import { createToast } from './toast.mjs';
 import { renderChat as renderChatShared } from './chat.mjs';
 import { createCountdown } from './countdown.mjs';
@@ -343,6 +344,32 @@ export function bootSolo({ createPlayer } = {}) {
    * 两页的差别一律从入参递进去（共享模块里不许写 if (mode === 'bid')）。
    * 顶层零副作用：定时器、游标都在 gate 实例的闭包里。
    */
+  // 歌单（ADR-0049）：建房页先在服务端曲库上开一个会话拿歌单列表；选中的 id 随建房请求带上
+  const playlistUI = createPlaylistsUI({
+    els,
+    ensureSid: async () => {
+      const cfg = dav.isConfigured() ? null : {
+        url: (els.davUrl.value || '').trim() || dav.env.url || '',
+        user: (els.davUser.value || '').trim() || dav.env.user || '',
+        pass: els.davPass.value || ''
+      };
+      if (!dav.isConfigured()) {
+        if (!cfg.url || (!dav.env.hasUser && !cfg.user) || (!dav.env.hasPass && !cfg.pass)) return '';
+      }
+      const r = await fetch('/api/playlists/connect', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dav: cfg })
+      });
+      const data = await r.json().catch(() => ({}));
+      return data.ok ? data.sid : '';
+    },
+    getClientId: clientId,
+  });
+  playlistUI.bind();
+  // 没配环境变量时曲库是页面里填的：填完一项再拉一次歌单
+  for (const k of ['davUrl', 'davUser', 'davPass']) {
+    els[k]?.addEventListener('change', () => { if (!urlRoom && !dav.isConfigured()) playlistUI.refresh({ silent: true }); });
+  }
+
   const gate = createSoloGate({
     els,
     api: page.api,
@@ -354,6 +381,7 @@ export function bootSolo({ createPlayer } = {}) {
     isDavConfigured: dav.isConfigured,
     clipDurationText,
     tempoText,
+    getPlaylistId: () => playlistUI.selectedId(),
   });
 
   /* ---- 歌曲 / 副歌运行时：真身在 song.mjs 与 chorus.mjs（阶段 2b 抽出来的） ----
@@ -532,6 +560,7 @@ export function bootSolo({ createPlayer } = {}) {
     .then((ok) => {
       if (ok) return;
       gate.openGate();
+      if (!urlRoom) playlistUI.refresh();
       if (urlExpired) gate.gateErr('身份失效了，请重新进房间');
       if (urlLeft) gate.gateErr(leftMessage(urlLeft));
     });
@@ -671,6 +700,32 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
    * 「选中的队伍」「连点只进一次」「两队人数轮询」这些游标都住在 gate 实例的闭包里，
    * 绝不落成模块级变量 —— 两个文档同时开着也不会串状态。
    */
+  // 歌单（ADR-0049）：建房页先在服务端曲库上开一个会话拿歌单列表；选中的 id 随建房请求带上
+  const playlistUI = createPlaylistsUI({
+    els,
+    ensureSid: async () => {
+      const cfg = dav.isConfigured() ? null : {
+        url: (els.davUrl.value || '').trim() || dav.env.url || '',
+        user: (els.davUser.value || '').trim() || dav.env.user || '',
+        pass: els.davPass.value || ''
+      };
+      if (!dav.isConfigured()) {
+        if (!cfg.url || (!dav.env.hasUser && !cfg.user) || (!dav.env.hasPass && !cfg.pass)) return '';
+      }
+      const r = await fetch('/api/playlists/connect', {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ dav: cfg })
+      });
+      const data = await r.json().catch(() => ({}));
+      return data.ok ? data.sid : '';
+    },
+    getClientId: clientId,
+  });
+  playlistUI.bind();
+  // 没配环境变量时曲库是页面里填的：填完一项再拉一次歌单
+  for (const k of ['davUrl', 'davUser', 'davPass']) {
+    els[k]?.addEventListener('change', () => { if (!urlRoom && !dav.isConfigured()) playlistUI.refresh({ silent: true }); });
+  }
+
   const gate = createBidGate({
     els,
     api: page.api,
@@ -680,6 +735,7 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
     urlDebug,
     getDavEnv: () => dav.env,
     isDavConfigured: dav.isConfigured,
+    getPlaylistId: () => playlistUI.selectedId(),
   });
 
   /* ---- 拍卖页独有的那几件（重播时序 / 两队比分 / 大厅队框 / 选起点 / 报时长）----
@@ -917,6 +973,7 @@ export function bootBid({ createPlayer, attachClaimInput } = {}) {
     .then((ok) => {
       if (ok) return;
       gate.openGate();
+      if (!urlRoom) playlistUI.refresh();
       if (urlExpired) gate.gateErr('身份失效了，请重新进房间');
       if (urlLeft) gate.gateErr(leftMessage(urlLeft));
       if (urlRoom) {

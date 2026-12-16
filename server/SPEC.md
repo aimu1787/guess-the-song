@@ -18,13 +18,14 @@ tags: [http, static-whitelist, dav-proxy]
 |---|---|
 | `serve.mjs` | 唯一启动入口（空依赖 ESM，无框架）：读环境 → 建库 → 建房间门面 → 建路由 → `listen`。行数上限见 `MAX_SERVE_BOOTSTRAP`（现值不抄） |
 | `server/env.mjs` | `loadDotEnv(dir)`、`readConfig({argv, env})`：把 argv / 环境变量收敛成一个配置对象。顶层零副作用 |
-| `server/router.mjs` | 路由表与分派（12 条 route，顺序敏感）；`createRouter({...})` → `{handle}`，顶层零副作用 |
+| `server/router.mjs` | 路由表与分派（13 条 route，顺序敏感）；`createRouter({...})` → `{handle}`，顶层零副作用 |
 | `server/static.mjs` | 静态文件：类型表、白名单、穿越守卫、404/403 文案 |
 | `server/dav-proxy.mjs` | WebDAV 上游助手：`readBody` / `fetchUpstream` / `fetchRetry` / `proxyDav` / `davRead` / `davListFiles` / `davSend` / `davPathOf` / `displayRel` / `coverCandidates` / `looksLikeWav` … |
 | `server/dav-session.mjs` | `createSessionStore({davEnv, dav})` → 会话表 + `sendSessionExpired(res)`（410 `session expired`） |
 | `server/rooms-http.mjs` | `handleRoomHttp({req, res, url, roomStore, getSession, sendSessionExpired})`：把 `/api/room*` 交给房间门面 |
 | `server/scrape.mjs` | 外部元数据抓取的限速与来源健康度 |
 | `server/corrections.mjs` | 纠错面（ADR-0022）：`createCorrectionsApi({store, roomStore, getSession, sendSessionExpired})` → `{submit, list, apply, ignore}` |
+| `server/playlists.mjs` | 歌单面（ADR-0049）：`createPlaylistsApi({store, createSession, getSession, sendSessionExpired, adminKey})` → `{handle, resolvePlaylist, filterToLibrary}`；系统歌单生成/元数据增量扫描、自定义歌单 CRUD、管理口令强制删除 |
 | `server/clip.mjs` | 房间音频的切片层（ADR-0042 / ADR-0045）：参数解析、切片生成、片段缓存、副歌起点。接线点只有 `server/rooms-http.mjs` 一处 |
 | `server/song-cache.mjs` | 整曲缓存（ADR-0045）：整首音频与 `.info.json` 落在 `CACHE_DIR`，按曲库分目录；到期与超量按最后使用时间清 |
 | `server/duration.mjs` | 服务端自己拿歌长：`songDurationFor()`（info 缓存 → ffprobe 探测 → 不知道）、`probeRemoteDuration()`（只读文件头的远程探测，2 秒超时）。见本文件「## 服务端自己拿歌长」 |
@@ -65,7 +66,8 @@ tags: [http, static-whitelist, dav-proxy]
 | 9 | `POST /api/corrections` | 交一条纠错报告（房间客人 / 单机模式自己报） | `server/router.mjs:181` |
 | 10 | `POST /api/corrections/apply` | 处理一条：改曲库里的 `<文件名>.json`（要 `x-dav-sid`） | `server/router.mjs:192` |
 | 11 | `POST /api/corrections/ignore` | 忽略一条：作废这条报告（不改值，要 `x-dav-sid`） | `server/router.mjs:203` |
-| 11 | 静态文件族（终端兜底） | `match: () => true` | `server/router.mjs:203-204` |
+| 12 | `/api/playlists*` | 歌单面（ADR-0049）：列表/详情/扫描/自定义歌单增删改/强制删除；接线在 `server/playlists.mjs` | `server/playlists.mjs` |
+| 13 | 静态文件族（终端兜底） | `match: () => true` | `server/router.mjs:203-204` |
 
 分派语义（`server/router.mjs:181-192`）：`new URL(req.url, 'http://localhost')` → 顺序遍历 → `match(pathname, req)` 为假继续 → `await handle({req, res, url})`，返回 `true` = 已消费、立即 `return true`；返回 `false` = 继续下一条；表走完 `return false`，由 `serve.mjs` 落 404（外层 `catch` 也落 404）。**route 对象没有 `method` 字段，方法判定写在各自的 `match` 里。**
 
@@ -77,14 +79,14 @@ tags: [http, static-whitelist, dav-proxy]
 
 ## 不变量
 
-1. **HTTP 面冻结**：12 条 route 的路径、方法、匹配顺序、状态码、响应体文案、响应头，以及 `STATIC_ALLOW` 的内容，都不许改。契约编号对应跨切面不变量 · 5（HTTP 面冻结）。
+1. **HTTP 面冻结**：13 条 route 的路径、方法、匹配顺序、状态码、响应体文案、响应头，以及 `STATIC_ALLOW` 的内容，都不许改。契约编号对应跨切面不变量 · 5（HTTP 面冻结）。
 2. **顺序即语义**：`/api/room*` 必须在静态兜底之前，静态兜底必须 `match: () => true` 且排最后 —— 换位置会让某个族整体变 404。
 3. **`server/` 不 import `js/room/**`**：房间门面只做形参注入；反向依赖会成环。
 4. **顶层零副作用**：所有状态都建在 `createXxx` 闭包里；新增模块也要守。
 5. **静态不泄露存在性**：白名单外一律 404（不管文件在不在），穿越 403；两处文案固定 `403 Forbidden` / `404 Not Found`。
 6. **启动顺序固定**：`loadDotEnv` → `readConfig` → `openStore` → `createRoomStore` → `setInterval(tick)` → `restore()` → `createRouter` → `listen`。`tick` 的 400ms 间隔与 `.unref()` 都不许动（前者是房间时钟的最小粒度，后者是进程能退出的前提）。
-7. **一个进程一份库**：`DB_PATH` 是**唯一不可重建的**持久化位置（房间状态、副歌起点、歌曲稳定 id、纠错报告都在那四张表里）。两处缓存目录（`CLIP_DIR` 片段、`CACHE_DIR` 整曲与 info）**都是可重建的**：删了重来，服务端会重新算、重新下载 —— 不许把任何「算不出来就得完蛋」的东西放进缓存（ADR-0045）。
-8. **缓存不进 SQLite**：片段（`*.mp3` / `*.part`）只写 `CLIP_DIR`（默认 `./data/clips`）；整曲与 `.info.json` 只写 `CACHE_DIR`（默认 `./data/cache`）；两处都不进 SQLite、不新增 KV 表、不改表结构。上限与淘汰口径见本文件「## 切片音频端点（/audio 的 info 与 t/d）」的「缓存」一节。
+7. **一个进程一份库**：`DB_PATH` 是**唯一不可重建的**持久化位置（房间状态、副歌起点、歌曲稳定 id、纠错报告、自定义歌单与扫描出的曲库元数据都在那几张表里）。两处缓存目录（`CLIP_DIR` 片段、`CACHE_DIR` 整曲与 info）**都是可重建的**：删了重来，服务端会重新算、重新下载 —— 不许把任何「算不出来就得完蛋」的东西放进缓存（ADR-0045）。
+8. **缓存不进 SQLite**：片段（`*.mp3` / `*.part`）只写 `CLIP_DIR`（默认 `./data/clips`）；整曲与 `.info.json` 只写 `CACHE_DIR`（默认 `./data/cache`）；两处都不进 SQLite、不新增 KV 表、不改表结构。**唯一例外是歌单的曲库元数据缓存 `playlist_meta`（ADR-0049）**：它是歌单生成的输入、按曲库键存、删了下次扫描会重建；音视频缓存仍然不许进 SQLite。上限与淘汰口径见本文件「## 切片音频端点（/audio 的 info 与 t/d）」的「缓存」一节。
 
 ## WebDAV 代理与曲库读取
 
@@ -120,6 +122,30 @@ tags: [http, static-whitelist, dav-proxy]
 - **三个刮削源自动换着试**：iTunes → QQ 音乐 → 网易云。iTunes 搜索接口在很多网络（尤其国内）会 403 或卡住 → 刮削走本机 `/scrape`，**由服务端按顺序换源**；某个源整个用不了（403 / 超时）记下来（10 分钟内失效），后面几首直接跳过；服务端限速（iTunes 700ms、QQ / 网易云 250ms），每首歌最多试 4 次。**刮削在服务端做**：用跑 `serve.mjs` 那台机器的网络，不受浏览器跨域限制。
 - **中文歌优先问简中曲库**：`/scrape` 在 `source=auto` 时由 `scrapeOrderFor(term)` 决定顺序 —— 关键词带汉字（`/[\u3400-\u9fff]/`）走 `['qq','netease','itunes']`，否则 `['itunes','qq','netease']`（iTunes 的中文条目几乎都是繁体、歌手还是英文名；QQ / 网易云给的就是简体，歌手 / 专辑 / 年份都齐）。客户端 `scrapeMeta()` 先不带 `source` 让服务端挑，再按语言点名 `qq` / `netease` 或 `itunes` 兜底；`scrapePick()` 在多个同名候选里优先挑「歌名和歌手都是简体、且歌手对得上」的那条。
 - **文本比较要 Unicode 化**：`normText()` 用 `\p{P}\p{S}` 剔标点而不是 `\W`（否则汉字会被当符号抹掉，中文歌名永远匹配不上，线上刮削对中文曲库等于失效）；比较前先做繁简归一（ICU `Traditional-Simplified` 转出的 2853 对），iTunes 的中文条目多是繁体（「拆東牆」「蘇格拉沒有底」）。两招合起来把真实曲库里 4 首刮不到的歌救回 3 首（惠化洞在 iTunes 上没有任何条目，救不回）。
+
+## 歌单面（/api/playlists，ADR-0049）
+
+歌单存在服务端 SQLite、按**曲库键**（会话 base URL 的路径部分，与纠错面 `libraryKeyOfUrl` 同一口径）归属；没有账号，读/选用不限，自定义歌单的改删只认创建者（建房/建单时页面给的浏览器玩家身份 `clientId`，即 localStorage `guess-the-song.client-id`）。曲库上下文来自头 `x-dav-sid`（指向一个 DAV 会话）；`POST /api/playlists/connect` 供建房页在还没有会话时开一个（body `{dav?}`，走 `createSession(body.dav || {}, {env: true})`；环境变量没配 DAV 且 body 没给地址/连不上 ⇒ 400（带原因））。
+
+路由（全部由 `server/playlists.mjs` 的 `handle` 按 pathname/method 分派）：
+
+- `POST /api/playlists/connect` ⇒ `200 {ok:true, sid, libraryKey}`。
+- `GET /api/playlists`（要 `x-dav-sid`）⇒ `200 {ok:true, libraryKey, scanning, scan:{state,done,total,error?}, playlists}`。`playlists` 每项 `{id,name,kind:'system'|'custom',creatorId?,count}`，顺序固定为：自定义歌单 → 年代歌单（按起始年）→ 歌手歌单（按名字）。**进入时触发一次增量扫描**（见下）；扫描没完成时 `scanning:true`，已完成时 `scan.state === 'ready'`。系统歌单只在元数据缓存齐全时列出当前能生成的，扫描中可以先返回已有缓存生成的歌单。
+- `POST /api/playlists/scan`（要 `x-dav-sid`）⇒ `200 {ok:true}`，强制开始/继续一次增量扫描（不等待它完成；页面轮询 `GET /api/playlists` 看 `scanning`）。
+- `GET /api/playlists/:id`（要 `x-dav-sid`）⇒ `200 {ok:true, playlist:{id,name,kind,creatorId?,songs:[{rel,title,artist,year,missing}]}}`；`missing:true` = 该 rel 已不在当前曲库列表里（成员保留、抽歌跳过）；系统歌单 id 形如 `sys:artist:<归一化歌手>` / `sys:decade:<起始年>`，即时从 `playlist_meta` 生成；自定义 id 形如 `pl_<16hex>`。找不到 ⇒ 404 `歌单不存在`。
+- `POST /api/playlists`（要 `x-dav-sid`，body `{name, clientId}`）⇒ 新建自定义歌单；名字去首尾空白、不能空、归一后不能与任何自定义或当前系统歌单重名（409 `已有同名歌单`）；缺 `clientId` ⇒ 400 `缺少玩家身份`；成功 ⇒ `200 {ok:true, playlist}`。
+- `POST /api/playlists/:id/rename`（body `{name, clientId}`）：系统歌单 ⇒ 403（系统歌单不能改/删）；不是创建者 ⇒ 403 `只有创建者能改这个歌单`；重名 409；成功 ⇒ `{ok:true, playlist}`。
+- `POST /api/playlists/:id/add`（body `{rels:[...], clientId}`）：系统歌单 403；非创建者 403；`rels` 不是数组 ⇒ 400 `歌曲列表不对`；每个 rel 必须通过 `isSafeRel` 且都在当前曲库里，不在的跳过不报错（页面只能从当前曲库选）；按 rel 去重；成功 ⇒ `{ok:true, playlist}`（详情形状）。
+- `POST /api/playlists/:id/remove`（body `{rels:[...], clientId}`）：同上权限；不存在的 rel 忽略；成功 ⇒ `{ok:true, playlist}`。
+- `POST /api/playlists/:id/delete`（body `{clientId}`）：仅创建者可删（系统 403、非创建者 403）；成功 ⇒ `{ok:true}`。
+- `POST /api/playlists/:id/force-delete`（body `{adminKey}`）：不走创建者身份；服务端拿 `adminKey` 与环境变量 `PLAYLIST_ADMIN_KEY` 做常量时间比较（用 `crypto.timingSafeEqual` 或等价），匹配 ⇒ 删除并 `{ok:true}`；环境变量没配 ⇒ 403（没配管理口令）；口令不对 ⇒ 403 `管理口令不对`；系统歌单 403；口令不进房间日志、不进快照、不回显。
+- `GET /api/playlists/songs?q=<text>`（要 `x-dav-sid`）⇒ `{ok:true, songs:[{rel,title,artist,year}], scan}`，按归一化子串匹配歌名或歌手（不要求拼音）；空 query 返回全部缓存，最多 200 条。`GET /api/playlists` 另外返回 `adminEnabled`（是否配了管理口令，决定页面显不显示强制删除）。
+
+**元数据增量扫描**：`GET /api/playlists` 首次触发时开始，按曲库键在内存里保证同一时刻每个曲库至多一个扫描任务；用带指纹的 `davListEntries` 列出当前曲库文件（指纹 = 音频文件与同名 `.json` 侧车的修改时间 + 大小），逐个用 `davReadTitle` 读 `{title,artist,year}`。`playlist_meta` 里指纹非空且没变的 rel 跳过；新文件、文件/侧车指纹变了的或指纹为空（服务器不给修改时间）才重读；手动 `POST /api/playlists/scan` 强制重扫。扫描期间进度 `{done,total}` 可查；失败时 `scan.error` 写一句中文并保留已有缓存，下次进页会重试。扫描并发上限 4，不阻塞 HTTP 响应；删除曲库里已不存在的 rel 的元数据行。
+
+**系统歌单**：只读、无创建者、不可改删，id 前缀 `system:`。歌手：把 `artist` 按分隔符 `/`、`、`、`,`、`，`、`;`、`；`、`&`、`×`、`feat.`、`ft.`、`with`（英文按整词大小写不敏感）拆成多个歌手名，去首尾空白、去重；每个歌手一本「<歌手> 的歌」，同一首歌出现在它每位歌手的歌单里；空歌手名跳过。年代：年份是四位数字且 1900–2999 才算已知，按 `Math.floor(year / 10) * 10` 分档，名称为「<起始年> 年代的歌」，年份未知/非法的歌不进年代歌单。系统歌单名字也参与自定义歌单的重名检查。
+
+**扫描结果的读取**：`GET /api/playlists/:id` 与建房时解析歌单都直接读 `playlist_meta`；系统歌单的歌曲按曲库当前文件列表过滤（不存在的不列出）。**不把成员写回数据库**：系统歌单是视图，重建元数据缓存后自动跟着变。
 
 ## 纠错面（/api/corrections，ADR-0022）
 
@@ -158,7 +184,7 @@ tags: [http, static-whitelist, dav-proxy]
 
 ## 持久化
 
-- **唯一落盘实现**：`js/store.mjs` 的 `openStore(path = ':memory:')` 用 `node:sqlite` 的 `DatabaseSync`，开 `PRAGMA journal_mode = WAL` + `synchronous = NORMAL`，建四张表**按 KV 用、不把房间拆成关系表**：`chorus_cache(rel PRIMARY KEY, at, updated_at)`、`song_keys(rel PRIMARY KEY, key UNIQUE)`、`rooms(id PRIMARY KEY, mode, phase, updated_at, json)` + `rooms_updated` 索引、`song_corrections(library_key, rel, …)`（纠错报告的收件箱，ADR-0022）。对外只暴露 `chorusAll / setChorus / keysAll / setKey / roomsAll / saveRoom / deleteRoom / purgeOlderThan / close`，纠错面另有 `correctionsAll / correctionsFor / correctionGet / correctionPut / correctionApplied / correctionMarkApplied / correctionsAppliedRels`。
+- **唯一落盘实现**：`js/store.mjs` 的 `openStore(path = ':memory:')` 用 `node:sqlite` 的 `DatabaseSync`，开 `PRAGMA journal_mode = WAL` + `synchronous = NORMAL`，建表**按 KV 用、不把房间拆成关系表**：`chorus_cache(rel PRIMARY KEY, at, updated_at)`、`song_keys(rel PRIMARY KEY, key UNIQUE)`、`rooms(id PRIMARY KEY, mode, phase, updated_at, json)` + `rooms_updated` 索引、`song_corrections(library_key, rel, …)`（纠错报告的收件箱，ADR-0022）；歌单面新增 `playlists(library_key, id, name, name_norm, creator_id, created_at, updated_at)`、`playlist_songs(library_key, id, rel, added_at)` 与 `playlist_meta(library_key, rel, title, artist, year, fingerprint, updated_at)`（ADR-0049）。对外暴露 `chorusAll / setChorus / keysAll / setKey / roomsAll / saveRoom / deleteRoom / purgeOlderThan / close`，纠错面另有 `correctionsAll / correctionsFor / correctionGet / correctionPut / correctionApplied / correctionMarkApplied / correctionsAppliedRels`，歌单面另有 `playlistAll / playlistGet / playlistCreate / playlistRename / playlistDelete / playlistSongs / playlistAdd / playlistRemove / playlistMetaAll / playlistMetaUpsert / playlistMetaDelete / playlistMetaReplace`。
 - **接进房间状态机**：`createRoomStore(dav, store)` 构造时把 `chorusAll()` / `keysAll()` 读回 `chorusCache` / `songKeys`；`restore()` 读 `rooms` 表（语义见 `js/room/SPEC.md`「冷启动恢复语义」）。
 - **`roomRecord()` 存什么**：`players` / `sides`（含 `members`）/ `score` / `phase` / 曲目游标 / `giveUps` / `pending` / `chat` 等「接着打完这一局」需要的字段；`clients`（SSE 响应对象）、`sid`（WebDAV 会话句柄）、`ready` / `loaded` 这类「这一轮」的临时状态**不存**。`save(room)` 只做「广播 + `dirty.add(room.id)`」，由 500ms 的攒脏定时器合并成一次 `saveRoom`。
 - **`DB_PATH` 默认 `./data/guess-the-song.db`**（由 `serve.mjs` 读出后传给 `openStore`），测试用 `DB_PATH=:memory:`。

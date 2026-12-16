@@ -13,6 +13,10 @@ export const BASE_SELECTORS = {
   davUrl: '#davUrl',
   davUser: '#davUser',
   davPass: '#davPass',
+  playlistBar: '#playlistBar',
+  playlistSelect: '#playlistSelect',
+  btnPlaylistManage: '#btnPlaylistManage',
+  playlistHint: '#playlistHint',
   btnCreate: '#btnCreate',
   songCount: '#songCount',
   mhead: '#mhead',
@@ -101,6 +105,10 @@ export const SOLO_SELECTORS = {
   lmembers: '#lmembers',
   lboxAll: '#lboxAll',
   btnPractice: '#btnPractice',   // 「练习模式」那颗（ADR-0015）
+  // 单排重播 ①②③：某一段开始放了才出现对应的那颗（base 的 btnReplay 是这组按钮的容器）
+  btnReplay1: '#btnReplay1',
+  btnReplay2: '#btnReplay2',
+  btnReplay3: '#btnReplay3',
   // —— 练习模式的新手引导（ADR-0019）——
   btnGuideHelp: '#btnGuideHelp',   // 顶栏那颗「?」：打开完整说明卡
   guideCard: '#guideCard',         // 分步引导的卡片

@@ -223,7 +223,8 @@ export function createSongs(ctx) {
   }
 
   async function pickSong(room) {
-    if (!room.library.length && room.sid) {
+    // 选了歌单的局：抽歌池是建房时定死的快照，曲库空了也不回头去抓整库
+    if (!room.library.length && room.sid && !room.playlistId) {
       try { room.library = await dav.listFiles(room.sid); } catch { room.library = []; }
     }
     if (!room.library.length) {
@@ -385,7 +386,8 @@ export function createSongs(ctx) {
 
   async function verifyLibrary(room) {
     const st = await checkLibrary(room.sid, room.davState && room.davState.error);
-    room.library = st.files;
+    // 选了歌单的局：抽歌池是建房那一刻的快照，连接重验只更新曲库状态，不覆盖池子（ADR-0049）
+    if (!room.playlistId) room.library = st.files;
     room.davState = { status: st.status, count: st.count, error: st.error, at: st.at };
     return { ok: st.status === 'ok', error: st.error, changed: true };   // 3c-4：原来会落盘 → changed = true
   }

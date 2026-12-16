@@ -83,6 +83,8 @@ export function readConfig({ argv = process.argv, env = process.env, quiet = fal
   // ⇒ 第一份 starting 快照就带 startAt ⇒ 客户端在倒计时里就能取第一段）。
   // 默认从 FFMPEG_PATH 推（ffmpeg 与 ffprobe 装在一处：换的是整段 basename，不是后缀）；
   // FFMPEG_PATH 不像 ffmpeg 时退回 PATH 里的 ffprobe。
+  // 歌单强制删除的管理口令（ADR-0049）：为空表示没配，强制删除入口在服务端一律拒绝
+  const adminKey = String(env.PLAYLIST_ADMIN_KEY || '');
   const ffprobePath = env.FFPROBE_PATH
     || (ffmpegPath.endsWith('ffmpeg') ? ffmpegPath.replace(/ffmpeg$/, 'ffprobe') : 'ffprobe');
   return {
@@ -90,5 +92,6 @@ export function readConfig({ argv = process.argv, env = process.env, quiet = fal
     clipDir, clipMaxFiles, clipKeepFiles,
     cacheDir, cacheTtlDays, cacheMaxBytes,
     ffmpegPath, ffprobePath,
+    adminKey,
   };
 }

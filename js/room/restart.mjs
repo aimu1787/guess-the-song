@@ -77,6 +77,7 @@ export function resetForNext(room) {
   room.songKey = '';
   room.startAt = 0;
   room.nextStartAt = null;   // 下一段还没定（ADR-0001：没有下一段）
+  room.segmentStarts = [];
   room.dur = 0;
   room.soloCorrect = [];
   room.settleAt = 0;

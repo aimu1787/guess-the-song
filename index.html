@@ -126,6 +126,14 @@
         </div>
       </div>
 
+      <div class="playlistbar" id="playlistBar">
+        <label class="playlist-row" for="playlistSelect">抽歌歌单
+          <select id="playlistSelect"><option value="">全部歌曲</option></select>
+        </label>
+        <button type="button" class="iconbtn" id="btnPlaylistManage" aria-label="管理歌单"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/></svg></button>
+        <span class="playlist-hint" id="playlistHint"></span>
+      </div>
+
       <div class="badges">
         <span class="era" id="era">—</span>
         <span class="durbadge" id="durBadge">—</span>
@@ -262,6 +270,8 @@ import { installTheme } from './js/theme.mjs';
 import { createCorrectionDialog, createCorrectionList } from './js/corrections.mjs';   // 报错 + 纠错列表（ADR-0022）
 import { APP_VERSION } from './js/version.mjs';          // 版本号：全仓库只有 js/version.mjs 这一处手写（ADR-0027）
 import { installReleaseUI } from './js/release-ui.mjs';  // 页脚版本号 + 更新记录弹层（ADR-0027）
+import { createPlaylistsUI, LS_PLAYLIST } from './js/playlists.mjs';   // 歌单（ADR-0049）
+import { clientId } from './js/room-page/storage.mjs';
 
 const $ = (s) => document.querySelector(s);
 const audio = $('#audio');
@@ -285,7 +295,8 @@ const els = {
   davEnvNote: $('#davEnvNote'),
   srvVersion: $('#srvVersion'),
   davMissingBox: $('#davMissingBox'), davMissingSummary: $('#davMissingSummary'), davMissing: $('#davMissing'), davMissingSave: $('#davMissingSave'),
-  busyVeil: $('#busyVeil'), busySub: $('#busySub')
+  busyVeil: $('#busyVeil'), busySub: $('#busySub'),
+  playlistBar: $('#playlistBar'), playlistSelect: $('#playlistSelect'), btnPlaylistManage: $('#btnPlaylistManage'), playlistHint: $('#playlistHint')
 };
 
 let source = 'webdav';   // 'webdav' | 'jamendo'
@@ -337,6 +348,40 @@ const dav = createDavClient({
   onInfo: (t) => { els.davInfo.textContent = t; },
   onMissing: renderMissing
 });
+
+/* ================= 歌单（ADR-0049） =================
+   歌单存服务端、按曲库键共享；单机页只选和用，系统歌单只读，自定义歌单管理走弹窗。
+   选中歌单后抽歌池（随机与猜歌模式共用 dav.pickFile / dav.song）限定在歌单里，池空就报错，不回落整库。 */
+let playlistPoolApplying = false;
+async function applyPlaylistPool(id) {
+  if (source !== 'webdav') return;
+  if (!id) {
+    dav.setPool(null);
+    return;
+  }
+  try {
+    const data = await playlistUI.fetchDetail(id);
+    const pl = data.playlist;
+    if (els.playlistSelect.value !== id) return;   // 弹窗里刷新期间又换了选择
+    const lib = new Set(dav.library || []);
+    const rels = (pl.songs || []).filter((s) => !s.missing).map((s) => s.rel).filter((r) => !lib.size || lib.has(r));
+    dav.setPool(rels);
+    if (!rels.length) setStatus('这个歌单里没有能播的歌', true);
+    else if (player.song && !rels.includes(player.song.rel)) player.loadSong();
+  } catch (e) {
+    dav.setPool([]);
+    setStatus(`歌单加载失败：${e.message || e}`, true);
+  }
+}
+const playlistUI = createPlaylistsUI({
+  els,
+  getSid: () => dav.sid || '',
+  refreshSid: async () => { try { await davConnectWithRetry(); return dav.sid || ''; } catch { return ''; } },
+  getClientId: clientId,
+  onSelect: (id) => { applyPlaylistPool(id); },
+  onChanged: () => {},
+});
+playlistUI.bind();
 
 /* ================= 报错 / 纠错列表（ADR-0022） =================
    单机模式这边是曲库主人：报错的窗口是弹自己的曲库，收件箱（列表）也是自己的。
@@ -452,6 +497,7 @@ function setSource(src, defer) {
   els.srcJam.classList.toggle('on', src === 'jamendo');
   els.srcDav.classList.toggle('on', src === 'webdav');
   setSettingsTab(src === 'webdav' ? 'dav' : 'jamendo');
+  els.playlistBar.hidden = src !== 'webdav';   // Jamendo 不支持歌单（服务端只按 WebDAV 曲库建歌单）
   player.resetStart();
   if (defer) return;
   if (src === 'webdav' && !dav.library.length) {
@@ -571,6 +617,7 @@ async function connectDav() {
     els.davInfo.textContent = `已连接 · 曲库 ${files.length} 首${dav.skipHint()}`;
     els.davCorrections.disabled = false;   // 连上了才有曲库主人能看的东西
     setSource('webdav', true);
+    playlistUI.refresh();                  // 进 WebDAV 曲库就整理歌单（服务端后台扫描，页面显示「正在整理歌单…」）
     player.resetStart();
     await refreshManualRels();             // 先拿到「已手动纠过」的名单，刮削时跳过它们
     await dav.scrapeLibrary(false);   // 整库刮削一遍，刮完才开放操作
@@ -604,6 +651,10 @@ els.davClear.addEventListener('click', async () => {
   await dav.dropSession();
   dav.clearAll();
   dav.setManualRels([]);      // 凭据都没了，“已纠过”的名单也就作废了
+  dav.setPool(null);
+  lsSet(LS_PLAYLIST, null);
+  els.playlistSelect.innerHTML = '<option value="">全部歌曲</option>';
+  els.playlistSelect.value = '';
   els.davUrl.value = '';
   els.davUser.value = '';
   els.davPass.value = '';
@@ -637,6 +688,7 @@ if (cfg.url) {
         lsSet(LS_DAV_LIB, { base: dav.base, files: dav.library, at: Date.now() });
       }
       els.davInfo.textContent = `已连接 · 曲库 ${dav.library.length} 首${dav.skipHint()}`;
+      playlistUI.refresh();
       els.davCorrections.disabled = false;
       await refreshManualRels();             // 已手动纠过的歌不再被重新刮削（ADR-0022）
       await dav.scrapeLibrary(false);   // 整库刮削一遍（已经刮过就跳过）

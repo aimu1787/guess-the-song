@@ -6,7 +6,7 @@ import { parseId3, parseMp4, flacMeta, parseWav } from '../js/tags.js';
 import { toSimplified, normText, splitName, titleMatch } from '../js/util.js';
 
 export const PROPFIND_BODY = `<?xml version="1.0" encoding="utf-8"?>
-<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/><D:resourcetype/><D:getcontentlength/><D:getcontenttype/></D:prop></D:propfind>`;
+<D:propfind xmlns:D="DAV:"><D:prop><D:displayname/><D:resourcetype/><D:getcontentlength/><D:getcontenttype/><D:getlastmodified/></D:prop></D:propfind>`;
 
 // 路径分段编码：保留开头的 / 和结尾的 /，中间每段单独 encodeURIComponent
 export function encodeRel(p) {
@@ -245,7 +245,14 @@ export async function davExists(sess, rel) {
 }
 // 递归列出曲库里的音频文件（相对路径）
 export async function davListFiles(sess) {
+  return (await davListEntries(sess)).map((e) => e.rel);
+}
+
+// 同 davListFiles，但每条带一个文件/侧车指纹（大小+修改时间），歌单元数据增量扫描用：
+// 指纹没变就不重读标签（ADR-0049）。侧车 <文件名>.json 跟音频在同一目录的 PROPFIND 响应里，顺手记下。
+export async function davListEntries(sess) {
   const out = [];
+  const sidecars = new Map();
   const seen = new Set();
   // 两种基准：解码后的（跟解得开的 href 比）与编码后的（跟解不开的 href 比）。
   // 曲库路径本身也可能带中文（`/共享给我/Music/`）⇒ 两种都得有。
@@ -289,12 +296,23 @@ export async function davListFiles(sess) {
       if (!child) continue;
       if (raw) rememberRawPath(child);
       const isDir = /<[^>]*collection\s*\/?>/i.test(b);
-      if (isDir) await walk(child, depth + 1);
-      else if (AUDIO_RE.test(child)) out.push(child);
+      if (isDir) { await walk(child, depth + 1); continue; }
+      // 文件的修改时间与大小（有的服务器不吐这两项 ⇒ 空串，扫描会当作「指纹不明」重读）
+      const lastmod = unescapeXml((b.match(/<[^>]*getlastmodified[^>]*>([^<]*)<\/[^>]*getlastmodified>/i) || [])[1] || '');
+      const len = unescapeXml((b.match(/<[^>]*getcontentlength[^>]*>([^<]*)<\/[^>]*getcontentlength>/i) || [])[1] || '');
+      const fp = `${lastmod}|${len}`;
+      if (/\.json$/i.test(child)) {
+        sidecars.set(child, fp);
+      } else if (AUDIO_RE.test(child)) {
+        out.push({ rel: child, self: fp });
+      }
     }
   }
   await walk('', 0);
-  return out;
+  return out.map((e) => {
+    const side = sidecars.get(e.rel.replace(/\.[^./]+$/, '.json')) || '';
+    return { rel: e.rel, fingerprint: `${e.self}|${side}` };
+  });
 }
 
 // 读歌名（猜歌要拿它判对错）：mp3/mp4 直接读文件头，flac 按 metadata block 精确取。歌旁边的刮削结果（<文件名>.json，单机模式刮完会写回曲库）：换台设备、换浏览器也能用

@@ -114,8 +114,8 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     } catch (e) { h.setStatus(e.message, 'err'); }
   });
 
-  // 重播这一段（两页不一样：单排只放给自己听，拍卖交给服务端定时刻）
-  on(els.btnReplay, 'click', () => v.onReplay());
+  // 重播这一段（两页不一样：单排 ①②③ 只放给自己听，拍卖交给服务端定时刻）
+  on(els.btnReplay, 'click', (e) => v.onReplay(e));
 
   // 副歌里的「暂停 / 继续」：只作用在本机（各人想停就停，互不影响）
   on(els.btnChorusPause, 'click', h.toggleChorusPause);
@@ -129,6 +129,13 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
     if (!isHotkey(e, 'room.replay')) return;
     e.preventDefault();
     if (page.state && page.state.phase === 'chorus') { h.toggleChorusPause(); return; }
+    // 单排有 ①②③ 三颗：快捷键重播已经放到的最新那一段；拍卖只有一颗 btnReplay
+    if (els.btnReplay1) {
+      const b = [els.btnReplay3, els.btnReplay2, els.btnReplay1].find((x) => x && !x.hidden && !x.disabled);
+      if (!b) return;
+      b.click();
+      return;
+    }
     if (!els.btnReplay || els.btnReplay.hidden || els.btnReplay.disabled) return;
     els.btnReplay.click();
   });
@@ -418,17 +425,28 @@ export function createSoloWiringView({ els, hooks = {}, urlRoom = null, joinExis
     // 练习模式：进别人的房时不许开练习（按钮那时是藏起来的）
     onPractice: () => (urlRoom ? null : (createPractice ? createPractice() : null)),
     onNameEnter: () => els.btnCreate.click(),
-    onReplay: async () => {
+    onReplay: async (e) => {
       const state = h.getState();
       if (!state || state.phase !== 'guessing') return;
       // 单排模式的重播只放给自己听：不通知服务器，别人的耳机里不会跟着重播
       const player = h.getPlayer();
       if (!player) return;
+      // 点的是哪一颗 ①②③：段号从 data-seg 取（0 起）
+      const btn = e && e.target && e.target.closest ? e.target.closest('.replaybtn') : null;
+      const seg = btn && btn.dataset ? Number(btn.dataset.seg) : NaN;
+      if (!Number.isInteger(seg) || seg < 0) return;
+      const starts = Array.isArray(state.segmentStarts) ? state.segmentStarts : [];
+      let start = starts[seg];
+      // 老快照 / 测试快照没有段起点历史时，只认得当前这一段
+      if (typeof start !== 'number') {
+        if (seg !== (state.segmentIndex || 0)) return;
+        start = state.startAt;
+      }
       try {
-        await player.playSegmentAt(state.startAt, state.dur, '重播这一段', { atMs: Date.now() + 200 });
-        h.setStatus('重播这一段（只有你能听到）');
-      } catch (e) {
-        h.setStatus((e && e.message) || '重播失败');
+        await player.playSegmentAt(start, state.dur, `重播第 ${seg + 1} 段`, { atMs: Date.now() + 200 });
+        h.setStatus(`重播第 ${seg + 1} 段（只有你能听到）`);
+      } catch (err) {
+        h.setStatus((err && err.message) || '重播失败');
       }
     },
     onCancelReady: async () => {

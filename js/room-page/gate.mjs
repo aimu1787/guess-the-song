@@ -28,6 +28,7 @@ export function createSoloGate({
   isDavConfigured = () => false,
   clipDurationText = () => '',   // 片段时长的文案（boot.mjs 递进来）
   tempoText = () => '',          // 猜歌时长的文案（boot.mjs 递进来）
+  getPlaylistId = () => '',      // 选中的歌单 id（空串 = 全部歌曲，ADR-0049）
 } = {}) {
   // 「加入房间」只有一次：连着点两下也只进一次（游标由实例持有，不落模块级）
   let joinBusy = false;
@@ -67,6 +68,7 @@ export function createSoloGate({
       // 练习模式是「自己开一个练习房」，进别人的房时不许开 ⇒ 藏起来（ADR-0015）
       if (els.btnPractice) els.btnPractice.hidden = true;
       if (els.gateDurEdit) els.gateDurEdit.hidden = true;
+      if (els.playlistBar) els.playlistBar.hidden = true;   // 进别人的房不改抽歌池：歌单不在这儿选
       showJoinInfo();   // 先把这个房间的歌曲数 / 播出时长亮出来，进之前心里有数
     } else if (davEnvConfigured) {
       els.gateSub.textContent = '大家一起猜，谁先答对谁分高';
@@ -75,6 +77,7 @@ export function createSoloGate({
       els.btnCreate.textContent = '建房并开始';
       if (els.btnPractice) els.btnPractice.hidden = false;
       if (els.gateDurEdit) els.gateDurEdit.hidden = false;
+      if (els.playlistBar) els.playlistBar.hidden = false;
     } else {
       // 服务器配了一部分（比如只给了账号密码）：只把缺的那几项摆出来，别让人再输一遍
       const partial = davEnv.hasUser || davEnv.hasPass || !!davEnv.url;
@@ -93,6 +96,7 @@ export function createSoloGate({
       els.btnCreate.textContent = '建房并开始';
       if (els.btnPractice) els.btnPractice.hidden = false;
       if (els.gateDurEdit) els.gateDurEdit.hidden = false;
+      if (els.playlistBar) els.playlistBar.hidden = false;
     }
     const dav = lsGet('guess-the-song.dav');
     if (dav) { els.davUrl.value = dav.url || ''; els.davUser.value = dav.user || ''; }
@@ -152,10 +156,11 @@ export function createSoloGate({
       mode: 'solo',
       clientId: clientId(),
       dav: dav.cfg,
-      totalSongs: Number(els.songCount.value) || 21,
+      totalSongs: Number(els.songCount.value) || 10,
       soloDur: Number(els.soloDur.value) || 3,   // 「片段时长」选的就是秒数
       tempo: els.soloTempo ? els.soloTempo.value : undefined,   // 猜歌时长档位（服务端查表给题长）
       nameOrder: lsGet('guess-the-song.nameorder') === 'title' ? 'title' : 'artist',   // 曲库文件名次序（单机页那边设置过就共用）
+      playlistId: getPlaylistId() || undefined,
       debug: urlDebug
     });
     els.btnCreate.disabled = false;
@@ -189,6 +194,7 @@ export function createSoloGate({
       soloDur: Number(els.soloDur.value) || 3,   // 「片段时长」选的就是秒数（练习房也用它）
       tempo: els.soloTempo ? els.soloTempo.value : undefined,   // 猜歌时长档位（练习房也用它）
       nameOrder: lsGet('guess-the-song.nameorder') === 'title' ? 'title' : 'artist',
+      playlistId: getPlaylistId() || undefined,
       debug: urlDebug
     });
     els.btnPractice.disabled = false;
@@ -210,6 +216,7 @@ export function createBidGate({
   urlDebug = false,    // ?debug=1（给自测房间开调试钩子）
   getDavEnv = () => ({}),      // 曲库配置（服务器环境变量给了哪几样）
   isDavConfigured = () => false,
+  getPlaylistId = () => '',        // 选中的歌单 id（空串 = 全部歌曲，ADR-0049）
 } = {}) {
   // —— 这一份的游标（每个实例各持一份，绝不落成模块级 let）——
   let joinBusy = false;        // 「加入房间」只有一次：连着点两下也只会进一个人
@@ -326,6 +333,7 @@ export function createBidGate({
     const r = await api('/api/room', {
       name, side: pendingSide, clientId: clientId(), dav: cfg, totalSongs: Number(els.songCount.value) || 10,
       nameOrder: lsGet('guess-the-song.nameorder') === 'title' ? 'title' : 'artist',   // 曲库文件名次序（单机页那边设置过就共用）
+      playlistId: getPlaylistId() || undefined,
       debug: urlDebug,
     });
     els.btnCreate.disabled = false;
@@ -342,6 +350,7 @@ export function createBidGate({
     if (urlRoom) {
       els.gateSub.textContent = `加入房间 ${urlRoom}`;
       els.davBox.classList.remove('on');
+      if (els.playlistBar) els.playlistBar.hidden = true;
       // 后加入的人不建房：按钮直接叫「加入房间」（建房才叫「建房并开始」）
       els.btnCreate.hidden = false;
       els.btnCreate.textContent = '加入房间';
@@ -375,6 +384,7 @@ export function createBidGate({
       els.btnCreate.hidden = false;
       els.btnCreate.textContent = '建房并开始';
     }
+    if (els.playlistBar) els.playlistBar.hidden = !!urlRoom;
     const dav = lsGet('guess-the-song.dav');
     if (dav) { els.davUrl.value = dav.url || ''; els.davUser.value = dav.user || ''; }
     refreshSideCounts();
