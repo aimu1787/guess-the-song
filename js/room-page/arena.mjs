@@ -143,8 +143,7 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
     els.readyLine.classList.toggle('on', readyNum > 0);
     // 歌曲数和每首播放时长只在建房时设定，房里谁都不能改，大家看的都是同一行字
     const countLine = view.lobbySongCount ? view.lobbySongCount(s) : '';
-    els.songCountView.textContent = countLine + (s.playlistName ? ` · 歌单「${s.playlistName}」` : '');
-    renderDavState(s.dav || { status: 'unknown', count: 0, error: '' });
+    els.songCountView.textContent = countLine + ` · 歌单「${s.playlistName || '全部歌曲'}」（${s.playlistCount || 0} 首）`;
   }
 
   /* ================= 成员列表 ================= */
@@ -171,6 +170,7 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
   /* ================= 曲库状态 ================= */
   // 曲库连接状况：开赛前必须真的连得上
   function renderDavState(dav) {
+    if (!els.davState) return;
     const d = dav || { status: 'unknown', count: 0, error: '' };
     const text = {
       ok: `曲库：已连接 · ${d.count} 首 ✓`,
@@ -185,7 +185,7 @@ export function createArena({ mode = 'solo', els, hooks = {}, song = null, choru
   async function checkDav(silent) {
     const rid = roomId();
     if (!rid) return null;
-    els.davState.textContent = '曲库：检查中…';
+    if (els.davState) els.davState.textContent = '曲库：检查中…';
     const r = await h.api(`/api/room/${rid}/check`, {});
     if (r && r.state) h.applyState(r.state);
     else if (r && r.dav) renderDavState(r.dav);
@@ -458,7 +458,7 @@ export function createSoloView({ els, pid, clipDurationText, tempoText, soloSide
       : '点一下表示准备好了；房间里的人都点了就开始',
     // 一个人玩不起来：只有房主自己时，点了准备也只是等
     lobbyBlocker: (s, { allNum }) => (allNum < 2 ? '房间里只有你一个人，等别人进来才能开始' : null),
-    lobbySongCount: (s) => `一局 ${s.totalSongs || 21} 首 · 猜歌时长 ${tempoText(s)} · 片段时长 ${clipDurationText(s.soloDur)}（房主建房时设定）`,
+    lobbySongCount: (s) => `一局 ${s.totalSongs || 21} 首 · 猜歌时长 ${tempoText(s)} · 片段时长 ${clipDurationText(s.soloDur)}`,
     guess(s) {
       const canGuess = s.phase === 'guessing';
       const already = (s.soloCorrect || []).some((x) => x.id === meId());
