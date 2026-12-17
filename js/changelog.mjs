@@ -23,6 +23,47 @@ export const REPO_URL = 'https://github.com/aimu1787/guess-the-song';
 
 export const RELEASES = [
   {
+    version: '0.3.0',
+    date: '2026-12-17',
+    summary: '歌单来了：按歌手或年代圈定抽歌范围，也能自己建歌单；整曲缓存让每首歌只从曲库下载一次；猜歌条可以重播已经放出的片段。',
+    groups: [
+      {
+        id: 'playlists',
+        title: '歌单',
+        items: [
+          { text: '系统歌单：按歌手与年代档自动生成，只能选用不能改删' },
+          { text: '自定义歌单：搜索加歌、按曲库共享，创建者可改删' },
+          { text: '建房时选歌单，成员快照进房间，整局抽歌池固定' },
+          { text: '单机页也能选歌单，限定随机播放与猜歌模式' },
+          { text: '大厅显示歌单歌数' },
+        ],
+      },
+      {
+        id: 'playback',
+        title: '播放与加载',
+        items: [
+          { text: '单排猜歌条可按原起点重播已放出的 ①②③ 段' },
+        ],
+      },
+    ],
+    fixes: [
+      { text: '服务端现在必须装 ffmpeg：没装就起不来' },
+      { text: '切不出片段的那一轮不再退回整首播放' },
+      { text: '整曲缓存：同一首歌只从曲库下载一次，切片段与算副歌都从本地缓存取' },
+      { text: '整曲缓存在 data/cache，300 天不用就清，总量上限 5GB' },
+      { text: '缓存位置、天数与上限可用 CACHE_* 环境变量调' },
+      { text: '配了 PLAYLIST_ADMIN_KEY 才显示歌单强制删除入口' },
+      { text: '修复复制链接' },
+      { text: '重播按钮图标细化' },
+    ],
+    run: [
+      { text: '要 Node ≥ 22（用到 node:sqlite）与 ffmpeg（服务端切片与分析副歌需要）。零依赖，不需要构建。' },
+      { text: '本机跑：npm start，然后打开 http://127.0.0.1:8765/' },
+      { text: '局域网对战：HOST=0.0.0.0 PORT=8900 npm start，同一个 Wi-Fi 下的电脑直接进' },
+      { text: 'Docker：docker compose up -d' },
+    ],
+  },
+  {
     version: '0.2.0',
     date: '2026-12-07',
     summary: '房间里的人和座位终于管清楚了；换歌只等下一首的第 1 段，取到就开播；曲库里读不出来的歌不再毁掉一整轮。',
