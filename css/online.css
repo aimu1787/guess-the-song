@@ -149,8 +149,8 @@
   .replaybtns[hidden]{ display:none; }
   .replaybtn{ position:relative; width:34px; height:34px; flex:0 0 auto; padding:0; border-radius:10px; border:1px solid var(--accent-line); background:var(--accent-soft); color:var(--accent); cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
   /* 重播图标中间那颗数字（①②③）：不占图标本身的大小 */
-  .replaynum{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-family:inherit; font-size:9px; font-weight:700; line-height:1; pointer-events:none; }
-  .replaybtn svg{ width:22px; height:22px; fill:currentColor; display:block; }
+  .replaynum{ position:absolute; inset:0; display:flex; align-items:center; justify-content:center; font-family:inherit; font-size:9.5px; font-weight:700; line-height:1; pointer-events:none; transform:translateY(.5px); }
+  .replaybtn svg{ width:24px; height:24px; fill:none; stroke:currentColor; display:block; }
   .replaybtn:hover{ background:var(--accent-soft-hi); }
   /* 重播期间同队的人点不了：灰掉，等这一段放完再加 2 秒 */
   .replaybtn:disabled{ opacity:.38; cursor:not-allowed; background:var(--accent-soft); }
@@ -205,8 +205,8 @@
   /* 重播按钮在网格第一列：保持自己的方框和图标尺寸，不被上面那条规则波及 */
   /* 单排重播按钮：高度、圆角与「放弃」一致（30px / 9px），只把里面的图标放大 */
   .guessform .replaybtn{ padding:0; width:30px; height:30px; border-radius:9px; }
-  .guessform .replaybtn svg{ width:22px; height:22px; }
-  .guessform .replaynum{ font-size:9px; }
+  .guessform .replaybtn svg{ width:24px; height:24px; }
+  .guessform .replaynum{ font-size:9.5px; }
   /* 猜歌结果：整页遮罩 + 大字结果，2 秒后自己消失 */
   /* 结算浮层：两队总分 + 每队里每个人的得分排名 */
   .settleveil{ position:fixed; inset:0; z-index:80; display:flex; align-items:center; justify-content:center; background:var(--veil); backdrop-filter:blur(4px); padding:16px; }

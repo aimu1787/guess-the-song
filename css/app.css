@@ -691,9 +691,9 @@
 /* ================= 歌单（ADR-0049） ================= */
 .playlistbar{ display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:10px 0 4px; padding:8px 10px; border:1px solid var(--hair); border-radius:12px; background:var(--surface); }
 .playlistbar[hidden]{ display:none; }
-.playlistbar .playlist-row{ display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); flex:1 1 220px; min-width:0; }
+.playlistbar .playlist-row{ display:flex; align-items:center; gap:6px; font-size:13px; color:var(--muted); flex:1 1 0; min-width:0; }
 .playlistbar select{ flex:1; min-width:0; font-size:13px; padding:6px 8px; border-radius:9px; border:1px solid var(--hair); background:var(--field); color:var(--ink); font-family:inherit; }
-.playlistbar button{ font-size:13px; border-radius:9px; }
+.playlistbar button{ font-size:13px; border-radius:9px; flex:0 0 auto; }
 .playlistbar .iconbtn{ padding:0; }
 .playlist-hint{ font-size:12px; color:var(--muted); flex-basis:100%; }
 .playlist-hint:empty{ display:none; }

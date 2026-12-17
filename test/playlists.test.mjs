@@ -203,8 +203,15 @@ describe('歌单 API 与建房快照', () => {
     const r = await call(router, 'POST', '/api/room', { name: '甲', mode: 'solo', soloDur: 3, totalSongs: 1, playlistId: pl.id });
     assert.equal(r.status, 200);
     assert.equal(r.body.state.playlistName, '两首');
+    assert.equal(r.body.state.playlistCount, 2);
     const room = roomStore.rooms.get(r.body.roomId);
     assert.deepEqual(room.library.slice().sort(), [FILES[0].rel, FILES[1].rel].sort());
+
+    // 全部歌曲：也带歌单名（空串）与整个曲库的歌数
+    const all = await call(router, 'POST', '/api/room', { name: '全', mode: 'solo', soloDur: 3, totalSongs: 1 });
+    assert.equal(all.status, 200);
+    assert.equal(all.body.state.playlistName, '');
+    assert.equal(all.body.state.playlistCount, FILES.length);
 
     const missing = await call(router, 'POST', '/api/room', { name: '乙', mode: 'solo', soloDur: 3, totalSongs: 1, playlistId: 'pl_nope' });
     assert.equal(missing.status, 400);

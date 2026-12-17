@@ -38,6 +38,7 @@ export function snapshot(room, pid = '') {
     tempo: room.tempo || 'mid',   // 猜歌时长档位：short | mid | long（ADR-0023）
     practice: !!room.practice,     // 练习模式标记（ADR-0023）：不是档位，是独立标记
     playlistName: room.playlistName || '',   // 本局抽歌限定的歌单名（空 = 全部歌曲；ADR-0049）
+    playlistCount: room.library.length,   // 本局抽歌池的歌数（全部歌曲时 = 整个曲库）
     segmentMs: room.segmentMs || 0,  // 每段多长
     round: room.round,
     songId: room.songId,

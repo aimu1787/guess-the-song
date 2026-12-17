@@ -29,6 +29,35 @@ import { isHotkey } from '../hotkeys.mjs';
 import { MASK_HINT } from './toast.mjs';
 
 /**
+ * 把一段文字写进系统剪贴板。
+ *
+ * 先走 `execCommand('copy')`：它是同步的用户手势复制，写的是普通纯文本剪贴板，
+ * macOS / iOS 的通用剪贴板（Universal Clipboard）会正常同步；而 `navigator.clipboard.writeText`
+ * 在局域网 HTTP 下会因非安全上下文直接不可用。
+ * 只有 execCommand 不可用或返回 false 时才退回 Clipboard API。
+ */
+async function copyText(text) {
+  const prev = document.activeElement;
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;font-size:16px;pointer-events:none;';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  if (prev && typeof prev.focus === 'function') { try { prev.focus(); } catch { /* ignore */ } }
+  if (ok) return true;
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* ignore */ }
+  }
+  return false;
+}
+
+/**
  * 焦点是不是在这块面板里（玩家正在它的输入框里打字）。
  *
  * 收面板 = 把面板从布局里拿走 ⇒ 里面的输入框失焦 ⇒ 安卓上软键盘跟着关掉、已经打的字也没了。
@@ -217,12 +246,8 @@ export function bindEvents({ els, page, hooks = {}, view = {} } = {}) {
   // 顶栏的「复制链接」：把这个房间的地址复制走，方便发给别人
   on(els.btnCopyLink, 'click', async () => {
     const url = location.href;
-    try {
-      await navigator.clipboard.writeText(url);
-      h.setStatus('房间链接已复制');
-    } catch {
-      h.setStatus(`复制不了，手动复制这个地址：${url}`, 'err');
-    }
+    if (await copyText(url)) h.setStatus('房间链接已复制');
+    else h.setStatus(`复制不了，手动复制这个地址：${url}`, 'err');
   });
 
   // 顶栏的「离开房间」
@@ -444,7 +469,7 @@ export function createSoloWiringView({ els, hooks = {}, urlRoom = null, joinExis
       }
       try {
         await player.playSegmentAt(start, state.dur, `重播第 ${seg + 1} 段`, { atMs: Date.now() + 200 });
-        h.setStatus(`重播第 ${seg + 1} 段（只有你能听到）`);
+        h.setStatus(`重播第 ${seg + 1} 段`);
       } catch (err) {
         h.setStatus((err && err.message) || '重播失败');
       }

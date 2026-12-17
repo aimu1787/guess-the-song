@@ -132,8 +132,8 @@ describe('单排重播 ①②③ · 客户端只在本机重放选中的那一�
     assert.equal(played[0][2], '重播第 1 段');
     assert.equal(played[1][2], '重播第 2 段');
     assert.ok(played[0][3].atMs > Date.now());
-    assert.equal(statuses[0], '重播第 1 段（只有你能听到）');
-    assert.equal(statuses[1], '重播第 2 段（只有你能听到）');
+    assert.equal(statuses[0], '重播第 1 段');
+    assert.equal(statuses[1], '重播第 2 段');
   });
 
   test('没有 segmentStarts 的旧快照只认当前这一段，更早的段点不了', async () => {
